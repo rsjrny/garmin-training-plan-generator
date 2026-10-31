@@ -265,6 +265,30 @@ def test_maffetone_restart_uses_confirmed_native_ceiling(tmp_path):
     assert read_state(db,s.season_id).status=="current"
 
 
+def test_restart_can_switch_methodology_and_keeps_upcoming_events(tmp_path,monkeypatch):
+    from garmin_data_hub.services.season_schedule import GenerationSettings
+    monkeypatch.setattr(generation,"_local_today",lambda tz:date(2026,10,13))
+    inputs=plans.SeasonInputs(training_method="maffetone",starting_duration_seconds=10800,baseline_distance_code="HM")
+    db,s=setup_season(tmp_path,inputs=inputs,events=(plans.EventDraft("Autumn 10K","2027-10-10","10K"),))
+    maf=GenerationSettings(maf_adjustment=0,maf_confirmed=True)
+    initial=generation.preview_season(db,s.season_id,maf)
+    generation.apply_season_preview(db,initial,approved_by="TEST",acknowledge_warnings=True)
+    old_plan_id=plans.get_season(db,s.season_id).plan_id
+    monkeypatch.setattr(generation,"_local_today",lambda tz:TODAY)
+    switched=replace(inputs,training_method="eighty_twenty",lthr=170)
+    preview=reset.preview_reset(db,s.season_id,GenerationSettings(lthr_confirmed=True),
+        restart_date=START,inputs=switched)
+    assert preview.can_apply,(preview.blockers,preview.schedule.errors)
+    assert preview.schedule.candidate.plan_id==old_plan_id
+    assert preview.schedule.candidate.manifest["methodology_id"]==plans.METHODS["eighty_twenty"]
+    accept(db,preview)
+    current=plans.get_season(db,s.season_id)
+    assert current.inputs==switched and current.plan_id==preview.schedule.candidate.plan_id
+    assert plans.list_events(db,s.season_id)[0].draft.status=="planned"
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT current_revision_id FROM training_plan WHERE plan_id=?",(old_plan_id,)).fetchone()[0]
+
+
 def test_real_recovery_boundary_is_kept_and_clear_events_can_resolve_it(tmp_path):
     db,s=setup_season(tmp_path,events=(plans.EventDraft("Year-end marathon","2027-12-26","MAR"),))
     other=plans.create_season(db,plans.SeasonDraft("Next year","2028-01-01","2028-12-31",s.timezone,s.inputs))

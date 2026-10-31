@@ -29,6 +29,7 @@ class ResetPreview:
     replace_protected: bool
     clear_events: bool
     settings: object
+    inputs: plans.SeasonInputs
     document_json: str
     fingerprint: str
     schedule: object
@@ -134,9 +135,13 @@ def _boundary_blockers(conn,season,events,start):
     return blockers
 
 
-def _prepare(conn, season_id, start, settings, replace_protected, clear_events, identities=None):
-    season=plans._get(conn,season_id)
+def _prepare(conn, season_id, start, settings, replace_protected, clear_events, inputs=None, identities=None):
+    stored_season=plans._get(conn,season_id)
+    inputs=inputs or stored_season.inputs
+    plans._validate_draft(plans.SeasonDraft(stored_season.name,stored_season.start_date,stored_season.end_date,stored_season.timezone,inputs))
+    season=replace(stored_season,inputs=inputs)
     document,events,today=_state_document(conn,season,start,replace_protected,clear_events)
+    method_switch=bool(season.plan_id and inputs.training_method!=stored_season.inputs.training_method)
     identities=identities or {"preview":uuid4().hex,"plan":season.plan_id or uuid4().hex,"revision":uuid4().hex,"foreign":{}}
     upcoming=tuple(replace(e,draft=replace(e.draft,status="cancelled")) if clear_events and e.draft.status=="planned" and e.draft.event_date>=start.isoformat() else e for e in events)
     # Past intent remains in the audit. Only upcoming planned events and actual
@@ -195,9 +200,20 @@ def _prepare(conn, season_id, start, settings, replace_protected, clear_events, 
                 "removed_workout_ids":removed,"origins":_origins(conn,old,kept),"replace_protected":replace_protected},
             validation_summary={"accepted":True,"rationale":"Exact original retained subset after reviewed year restart."}) if kept else None
         foreign.append((old,candidate,removed))
+    if method_switch and parent:
+        future_fixed=[w for w in fixed if w.scheduled_date>=start]
+        if future_fixed:
+            blockers.append("A methodology change cannot carry future workouts prescribed by the old method. Include unfinished locked/manual workouts, or resolve completed/matched future workouts before restarting.")
+        generation_parent=None
+        generation_fixed=()
+    else:
+        generation_parent=parent
+        generation_fixed=fixed
     schedule=generate_season_schedule(season,generating,settings,today=today,plan_id=identities["plan"],revision_id=identities["revision"],
-        parent=parent,fixed_workouts=fixed,replacement_range=(start,date.fromisoformat(season.end_date)),
+        parent=generation_parent,fixed_workouts=generation_fixed,replacement_range=(start,date.fromisoformat(season.end_date)),
         refresh_parameters=True,preservation_cutover=start,reserved_dates=frozenset(reserved))
+    if method_switch and parent:
+        schedule=replace(schedule,candidate=replace(schedule.candidate,parent_revision_id=parent.revision_id,reason=RevisionReason.REGENERATION))
     own_removed=[w.workout_id for w in parent.workouts if w.workout_id not in {f.workout_id for f in fixed}] if parent else []
     document.update(workout_ids=legacy_removed,workouts=[r for r in document["rows"] if r["planned_workout_id"] in set(legacy_removed)],
         season_id=season_id,timezone=season.timezone)
@@ -206,9 +222,9 @@ def _prepare(conn, season_id, start, settings, replace_protected, clear_events, 
         "legacy_removed":legacy_removed,"retained":retained,"reserved_dates":sorted(d.isoformat() for d in reserved),
         "foreign_removed":[{"plan_id":p.plan_id,"parent_revision_id":p.revision_id,"removed_workout_ids":removed,
             "resulting_revision_id":c.revision_id if c else None} for p,c,removed in foreign],"document_json":doc_json}
-    origins=_origins(conn,parent,fixed) if parent else []
+    origins=_origins(conn,parent,fixed) if parent and not method_switch else []
     summary={"schema_version":"season-regeneration-diff.v1","mode":"FROM_TODAY","range_start":start.isoformat(),"range_end":season.end_date,
-        "preserved_workout_ids":[w.workout_id for w in fixed],"preserved":[d for d in decisions if d["workout_id"] in {w.workout_id for w in fixed}],"removed_workout_ids":own_removed,
+        "preserved_workout_ids":[w.workout_id for w in fixed] if not method_switch else [],"preserved":[d for d in decisions if not method_switch and d["workout_id"] in {w.workout_id for w in fixed}],"removed_workout_ids":own_removed,
         "added_workout_ids":[w.workout_id for w in schedule.candidate.workouts if w.workout_id not in {f.workout_id for f in fixed}],
         "changed":[],"origins":origins,"yearly_reset":details}
     goal=canonical_value(schedule.candidate.goal_snapshot)
@@ -222,14 +238,14 @@ def _prepare(conn, season_id, start, settings, replace_protected, clear_events, 
     candidate=replace(schedule.candidate,goal_snapshot=goal,change_summary=summary,
         validation_summary={**canonical_value(schedule.candidate.validation_summary),"issues":[asdict(i) for i in issues]})
     schedule=replace(schedule,candidate=candidate,issues=issues)
-    fingerprint=content_sha256({"document":doc_json,"settings":asdict(settings),"candidate":candidate.content_hash,
+    fingerprint=content_sha256({"document":doc_json,"settings":asdict(settings),"inputs":asdict(inputs),"candidate":candidate.content_hash,
         "foreign":[c.content_hash if c else p.content_hash for p,c,_ in foreign]})
-    return ResetPreview(identities["preview"],season_id,start.isoformat(),replace_protected,clear_events,settings,doc_json,fingerprint,schedule,tuple(foreign),tuple(sorted(set(blockers))))
+    return ResetPreview(identities["preview"],season_id,start.isoformat(),replace_protected,clear_events,settings,inputs,doc_json,fingerprint,schedule,tuple(foreign),tuple(sorted(set(blockers))))
 
 
-def preview_reset(db_path,season_id,settings,*,restart_date,replace_protected=False,clear_events=False):
+def preview_reset(db_path,season_id,settings,*,restart_date,replace_protected=False,clear_events=False,inputs=None):
     with closing(legacy._read_connection(db_path)) as conn:
-        return _prepare(conn,season_id,plans._day(restart_date,"Restart date"),settings,replace_protected,clear_events)
+        return _prepare(conn,season_id,plans._day(restart_date,"Restart date"),settings,replace_protected,clear_events,inputs)
 
 
 def validate_initial_restart(conn,candidate,owner,start):
@@ -259,7 +275,7 @@ def apply_reset(db_path,preview,*,approved_by,acknowledged=False,failure_hook=No
     if not isinstance(preview,ResetPreview) or acknowledged is not True or not isinstance(approved_by,str) or not approved_by.strip():
         raise plans.SeasonError("Review and acknowledge the restart before applying it.")
     document_identity=json.loads(preview.document_json)
-    computed_identity=content_sha256({"document":preview.document_json,"settings":asdict(preview.settings),"candidate":preview.schedule.candidate.content_hash,
+    computed_identity=content_sha256({"document":preview.document_json,"settings":asdict(preview.settings),"inputs":asdict(preview.inputs),"candidate":preview.schedule.candidate.content_hash,
         "foreign":[c.content_hash if c else p.content_hash for p,c,_ in preview.foreign]})
     if (computed_identity!=preview.fingerprint or document_identity["season"]["season_id"]!=preview.season_id
         or document_identity["restart_date"]!=preview.restart_date or document_identity["replace_protected"]!=preview.replace_protected
@@ -277,13 +293,14 @@ def apply_reset(db_path,preview,*,approved_by,acknowledged=False,failure_hook=No
             raise generation.StalePreviewError("The local date changed. Review Redo this year again.")
         identities={"preview":preview.preview_id,"plan":preview.schedule.candidate.plan_id,"revision":preview.schedule.candidate.revision_id,
             "foreign":{p.plan_id:c.revision_id if c else "archived" for p,c,_ in preview.foreign}}
-        fresh=_prepare(conn,preview.season_id,date.fromisoformat(preview.restart_date),preview.settings,preview.replace_protected,preview.clear_events,identities)
+        fresh=_prepare(conn,preview.season_id,date.fromisoformat(preview.restart_date),preview.settings,preview.replace_protected,preview.clear_events,preview.inputs,identities)
         if fresh.fingerprint!=preview.fingerprint or fresh.document_json!=preview.document_json:
             raise generation.StalePreviewError("Settings, events, workouts, activity evidence or the local date changed. Review Redo this year again.")
         if not fresh.can_apply:
             raise plans.SeasonError(" ".join((*fresh.blockers,*(i.message for i in fresh.schedule.errors))))
         generation._call_hook(failure_hook,"after_reset_recheck",conn)
         season=plans._get(conn,preview.season_id)
+        previous_revision_id=season.current_revision_id
         candidate=fresh.schedule.candidate
         details=candidate.change_summary["yearly_reset"]
         document=json.loads(fresh.document_json)
@@ -309,6 +326,10 @@ def apply_reset(db_path,preview,*,approved_by,acknowledged=False,failure_hook=No
         if preview.clear_events:
             conn.execute("UPDATE season_event SET status='cancelled',updated_at_utc=? WHERE season_id=? AND status='planned' AND event_date>=?",
                 (now,season.season_id,preview.restart_date))
+        if season.inputs!=preview.inputs:
+            conn.execute("UPDATE season_plan SET inputs_json=?,updated_at_utc=? WHERE season_id=?",
+                (canonical_json(asdict(preview.inputs)),now,season.season_id))
+            season=plans._get(conn,preview.season_id)
         events=generation._events(conn,season)
         snapshot=generation._snapshot(season,events,preview.settings)
         if not season.plan_id:
@@ -317,7 +338,7 @@ def apply_reset(db_path,preview,*,approved_by,acknowledged=False,failure_hook=No
             (candidate.plan_id,now,season.season_id))
         result=_approve_revision_on_connection(conn,candidate,expected_content_hash=candidate.content_hash,
             expected_parent_content_hash=load_revision(None,season.current_revision_id,_connection=conn).content_hash if season.current_revision_id else None,
-            approved_by=approved_by,_season_initial_owner=season.season_id if not season.current_revision_id else None,
+            approved_by=approved_by,_season_initial_owner=season.season_id if not candidate.parent_revision_id else None,
             _season_regeneration_owner=season.season_id if season.current_revision_id else None,
             _season_reset_start=preview.restart_date if not season.current_revision_id else None,failure_hook=failure_hook)
         insert_origins(conn,candidate)
@@ -327,7 +348,7 @@ def apply_reset(db_path,preview,*,approved_by,acknowledged=False,failure_hook=No
         review={"schema_version":"yearly-reset-review.v1","reset_fingerprint":preview.fingerprint,"rationale":"Reviewed Redo this year; exact future replacements and retained history.",
             "diff":canonical_value(candidate.change_summary),"warnings":[asdict(i) for i in fresh.schedule.warnings],"warnings_acknowledged":True,"preserved":canonical_value(candidate.change_summary["preserved"])}
         conn.execute("INSERT INTO season_revision_application VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (application_id,preview.preview_id,season.season_id,candidate.plan_id,result.revision_id,season.current_revision_id,season.input_version,
+            (application_id,preview.preview_id,season.season_id,candidate.plan_id,result.revision_id,previous_revision_id,season.input_version,
              hashlib.sha256(snapshot.encode()).hexdigest(),candidate.content_hash,snapshot,canonical_json(review),generation.GENERATOR_VERSION,generation.POLICY_VERSION,
              document["local_today"],season.timezone,preview.restart_date,season.end_date,"FROM_TODAY",approved_by,now))
         generation._call_hook(failure_hook,"before_reset_commit",conn)

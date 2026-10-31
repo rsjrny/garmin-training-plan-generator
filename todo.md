@@ -4,8 +4,6 @@ Last audited against the repository on 2026-10-01. Completed migration notes and
 
 ## Recently completed
 
-- [x] Navigation starts visible beside desktop pages, with a labeled Menu toggle and close arrow; smaller screens start closed and open navigation over the page. Accessible state and desktop/phone layouts verified in [verification](reports/navigation/README.md).
-- [x] Workout heart-rate ranges from saved 80/20 LTHR or Maffetone age/adjustment prescriptions, with per-section targets, secondary-HR labels and preserved original ranges. Visible in Plan, Dashboard, proposal summaries and Compliance; older workouts without numeric prescriptions remain unavailable. See [verification](reports/workout_heart_rate/README.md).
 - [x] Browse races page: Running in the USA starter bookmarks, user-selected in-app website viewing, regular-browser fallback, locally saved race-site bookmarks and selected-year Events link. Running in the USA's confirmed framing restriction now routes its buttons directly to the browser, with no failed iframe. Public website address validation and desktop/phone checks are recorded in [verification](reports/race_browse/README.md).
 - [x] Add common race-finder tiles (RunSignup, UltraSignup, FindMyMarathon and ACTIVE) plus a standalone Add your own site dialog. URL-only additions use the hostname as the tile name; saved tiles persist and can be removed without altering the common directory or existing bookmarks.
 - [x] Plan week calendar with a direct workout-table switch, saved hard/long/strength/rest/event labels, weekly density and covered-volume summaries, cross-week consecutive-hard-day indicators, date jump and responsive phone agenda. C markers preserve the existing workout. See [verification](reports/plan_calendar/README.md).
@@ -88,3 +86,5 @@ Last audited against the repository on 2026-10-01. Completed migration notes and
 - [ ] Automated packaged-app smoke tests that launch the frozen app, visit every route, and verify key panels are populated.
 - [ ] Dedicated privacy/export screen showing what is sent to Codex, what stays local, and how to delete credentials, logs, and browser sessions.
 - [ ] First-run onboarding for sync, metric refresh, plan setup, baseline generation, and optional Codex sign-in.
+- [ ] calculate and display the heart rate range to do the workout in with each workout
+

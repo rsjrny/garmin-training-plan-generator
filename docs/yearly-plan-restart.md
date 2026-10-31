@@ -5,12 +5,20 @@ future restart date, review one fresh plan, then accept Apply yearly restart.
 The default is tomorrow or the year's start, whichever is later. Today's workouts,
 past history, completed workouts and activity matches stay in place.
 
-The same review retires eligible older legacy rows, replaces the selected year's
-eligible canonical workouts and supersedes overlapping unowned older structured
-plans. A single checkbox includes unfinished locked/manual workouts; another
-cancels upcoming events and rebuilds race-free training. Current yearly settings,
-methodology and baseline distance goal are retained. Cancel/dismiss does not save
-an event cancellation, retire a workout or change an active revision.
+The same review can update the year's training inputs, including age, availability,
+weekly volume, baseline goal, heart-rate inputs and training methodology. It retires
+eligible older legacy rows, replaces the selected year's eligible canonical workouts
+and supersedes overlapping unowned older structured plans. Upcoming events are kept
+and used by default. An explicit checkbox cancels upcoming events only when a
+race-free restart is wanted. Another checkbox includes unfinished locked/manual
+workouts. Cancel/dismiss does not save settings, cancel an event, retire a workout or
+change an active revision.
+
+A methodology change creates a new approved revision from the restart date under the
+new method while the previous revision remains immutable history. Future protected,
+completed or matched workouts prescribed by the old method must be resolved or
+explicitly included before the methodology can change; prescriptions from different
+methods are never relabeled or mixed in one active revision.
 
 Native originals remain immutable, with original match/origin identities for
 carried sessions. Legacy originals remain in the removal-history ledger. Unowned
