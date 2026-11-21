@@ -10,13 +10,13 @@ import pytest
 from garmin_data_hub.db.migrate import apply_schema
 from garmin_data_hub.db.sqlite import connect_sqlite
 from garmin_data_hub.paths import schema_sql_path
-from garmin_data_hub.services.codex_plan_generator import CodexCliCancelledError
+from garmin_data_hub.services.python_plan_generator import PythonPlanCancelledError
 from garmin_data_hub.services.ai_plan_import import PlanSafetyError
 from garmin_data_hub.services.plan_persistence import save_plan_setting
 from garmin_data_hub.ui_nicegui import workspace
 
 
-TEST_PLAN_DATE = date.today().isoformat()
+TEST_PLAN_DATE = (date.today() + timedelta(days=1)).isoformat()
 
 
 def _database(tmp_path: Path, *, name: str = "source.db") -> Path:
@@ -390,10 +390,10 @@ def test_generation_job_completes_without_blocking(monkeypatch):
         kwargs["progress_callback"](1.5)
         return Result()
 
-    monkeypatch.setattr(workspace, "generate_plan_with_codex", generate)
+    monkeypatch.setattr(workspace, "generate_plan_with_python", generate)
     job = workspace.GenerationJob()
 
-    job.start({"packet": True}, prompt="test")
+    job.start({"packet": True})
     snapshot = _wait_for_terminal(job)
 
     assert snapshot.state == "completed"
@@ -405,17 +405,66 @@ def test_generation_job_cancels_the_running_operation(monkeypatch):
         cancel_event = kwargs["cancel_event"]
         while not cancel_event.wait(0.005):
             pass
-        raise CodexCliCancelledError("Codex CLI generation was cancelled")
+        raise PythonPlanCancelledError("Python generation was cancelled")
 
-    monkeypatch.setattr(workspace, "generate_plan_with_codex", generate)
+    monkeypatch.setattr(workspace, "generate_plan_with_python", generate)
     job = workspace.GenerationJob()
-    job.start({"packet": True}, prompt="test")
+    job.start({"packet": True})
 
     assert job.cancel()
     snapshot = _wait_for_terminal(job)
 
     assert snapshot.state == "cancelled"
     assert "cancelled" in (snapshot.error or "").lower()
+
+
+def test_real_python_job_reviews_and_saves_without_codex(tmp_path):
+    db_path = _database(tmp_path)
+    context = workspace.load_workspace_context(db_path, sandboxed=True)
+    packet = workspace.build_workspace_packet(context)
+    job = workspace.GenerationJob()
+    job.start(packet, reviewer=lambda response: workspace.review_proposal(context, packet, response))
+    snapshot = _wait_for_terminal(job)
+    assert snapshot.state == "completed", snapshot.error
+    assert snapshot.review.can_apply
+    workspace.save_review_to_database(context, snapshot.review)
+    with connect_sqlite(db_path) as conn:
+        assert conn.execute("SELECT source FROM plan_import_history").fetchone()[0] == "python_rules"
+
+
+def test_python_coach_ui_generates_reviews_and_applies_without_setup(tmp_path):
+    from ui_test_support import run_ui, wait_until
+    from garmin_data_hub.services.plan_persistence import get_active_plan_sha256
+    db_path = _database(tmp_path)
+    before = get_active_plan_sha256(db_path)
+
+    async def scenario(user):
+        await user.open("/coach")
+        await user.should_see("Python training updates")
+        await user.should_not_see("Sign in to Codex")
+        user.find("Analyze runs & generate proposal").click()
+        await user.should_see("Change summary", retries=100)
+        assert get_active_plan_sha256(db_path) == before
+        user.find("Apply to prototype database").click()
+        await wait_until(lambda: user.notify.contains("Check the review acknowledgement first."))
+        assert get_active_plan_sha256(db_path) == before
+        user.find("I reviewed the changes, warnings, and replacement range.").click()
+        user.find("Apply to prototype database").click()
+        await wait_until(lambda: get_active_plan_sha256(db_path) != before)
+    run_ui(db_path, scenario)
+
+
+def test_python_cli_exports_then_applies_reviewed_file(tmp_path):
+    from garmin_data_hub.cli_plan_update import main
+    from garmin_data_hub.services.plan_persistence import get_active_plan_sha256
+    db_path = _database(tmp_path)
+    output = tmp_path / "proposal.json"
+    before = get_active_plan_sha256(db_path)
+    main(["--db", str(db_path), "--output", str(output)])
+    assert output.is_file()
+    assert get_active_plan_sha256(db_path) == before
+    main(["--db", str(db_path), "--apply-proposal", str(output)])
+    assert get_active_plan_sha256(db_path) != before
 
 
 def test_nicegui_page_builds_and_serves(tmp_path):

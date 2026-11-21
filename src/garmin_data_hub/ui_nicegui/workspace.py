@@ -1,4 +1,4 @@
-"""Framework-neutral state and safety boundary for the NiceGUI Codex workspace."""
+"""Framework-neutral state and safety boundary for the NiceGUI Python planning workspace."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import sqlite3
 import threading
 import time
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
@@ -27,10 +27,9 @@ from garmin_data_hub.services.ai_plan_import import (
 )
 from garmin_data_hub.services.athlete_metrics_service import get_athlete_metrics
 from garmin_data_hub.services.coaching_packet import build_coaching_packet
-from garmin_data_hub.services.codex_plan_generator import (
-    CodexPlanGenerationError,
-    find_codex_cli,
-    generate_plan_with_codex,
+from garmin_data_hub.services.python_plan_generator import (
+    PythonPlanGenerationError,
+    generate_plan_with_python,
 )
 from garmin_data_hub.services.plan_persistence import (
     PlanImportSaveResult,
@@ -125,7 +124,7 @@ class GenerationSnapshot:
 
 @dataclass
 class GenerationJob:
-    """Thread-backed Codex task whose child process can be cancelled safely."""
+    """Thread-backed local Python proposal task with cooperative cancellation."""
 
     _lock: threading.Lock = field(default_factory=threading.Lock, init=False)
     _cancel_event: threading.Event = field(default_factory=threading.Event, init=False)
@@ -142,13 +141,11 @@ class GenerationJob:
         self,
         packet: Mapping[str, Any],
         *,
-        prompt: str,
-        executable: str | None = None,
         reviewer: Callable[[str], ProposalReview] | None = None,
     ) -> None:
         with self._lock:
             if self._state in {"running", "cancelling"}:
-                raise RuntimeError("Codex generation is already running")
+                raise RuntimeError("Python generation is already running")
             self._cancel_event = threading.Event()
             self._state = "running"
             self._started = time.monotonic()
@@ -164,43 +161,23 @@ class GenerationJob:
 
         def run() -> None:
             try:
-                result = generate_plan_with_codex(
+                result = generate_plan_with_python(
                     packet,
-                    prompt=prompt,
-                    executable=executable,
                     cancel_event=self._cancel_event,
                     progress_callback=update_elapsed,
                 )
                 response_json = result.response_json
                 review: ProposalReview | None = None
                 if reviewer is not None:
-                    review, findings, stale = _review_generated_response(
-                        reviewer, response_json
-                    )
+                    review, findings, _ = _review_generated_response(reviewer, response_json)
                     if findings:
                         _log_rejection(packet, findings, attempt=1)
-                    if findings and not stale:
-                        retry_prompt = _retry_prompt(prompt, findings)
-                        retry_result = generate_plan_with_codex(
-                            packet,
-                            prompt=retry_prompt,
-                            executable=executable,
-                            cancel_event=self._cancel_event,
-                            progress_callback=update_elapsed,
-                        )
-                        response_json = retry_result.response_json
-                        review, findings, _ = _review_generated_response(
-                            reviewer, response_json
-                        )
-                        if findings:
-                            _log_rejection(packet, findings, attempt=2)
-                    if findings:
                         with self._lock:
                             self._state = "rejected"
                             self._findings = findings
                             self._error = _rejection_summary(findings)
                         return
-            except CodexPlanGenerationError as exc:
+            except PythonPlanGenerationError as exc:
                 with self._lock:
                     self._state = (
                         "cancelled" if self._cancel_event.is_set() else "failed"
@@ -209,9 +186,13 @@ class GenerationJob:
             except Exception as exc:  # pragma: no cover - defensive thread boundary
                 with self._lock:
                     self._state = "failed"
-                    self._error = f"Unexpected Codex failure: {exc}"
+                    self._error = f"Unexpected Python planning failure: {exc}"
             else:
                 with self._lock:
+                    if self._cancel_event.is_set():
+                        self._state = "cancelled"
+                        self._error = "Python generation was cancelled."
+                        return
                     self._state = "completed"
                     self._response_json = response_json
                     self._review = review
@@ -222,7 +203,7 @@ class GenerationJob:
 
         self._thread = threading.Thread(
             target=run,
-            name="garmin-codex-plan-generation",
+            name="garmin-python-plan-generation",
             daemon=True,
         )
         self._thread.start()
@@ -273,26 +254,12 @@ def _review_generated_response(
     return None, order_validation_findings(findings), False
 
 
-def _retry_prompt(prompt: str, findings: tuple[ValidationFinding, ...]) -> str:
-    correction_data = [finding.to_safe_dict() for finding in findings]
-    return (
-        f"{prompt.rstrip()}\n\n"
-        "The prior JSON response was rejected by local validation. Correct every "
-        "finding below and return a complete replacement JSON object using the "
-        "same locked request context. The findings are privacy-minimized and are "
-        "the only details retained from the rejected response.\n"
-        f"<validation_findings_json>\n"
-        f"{json.dumps(correction_data, ensure_ascii=False, sort_keys=True)}\n"
-        "</validation_findings_json>"
-    )
-
-
 def _rejection_summary(findings: tuple[ValidationFinding, ...]) -> str:
     count = len(findings)
     noun = "finding" if count == 1 else "findings"
     first = findings[0]
     return (
-        f"Codex proposal rejected: {count} validation {noun}. "
+        f"Python proposal rejected: {count} validation {noun}. "
         f"First: {first.rule_id} at {first.path}."
     )
 
@@ -304,13 +271,13 @@ def _log_rejection(
     attempt: int,
 ) -> None:
     diagnostic = {
-        "event": "codex_proposal_rejected",
+        "event": "python_proposal_rejected",
         "attempt": attempt,
         "request_id": str(packet.get("request_id", "")),
         "active_plan_sha256": str(packet.get("active_plan_sha256", "")),
         "findings": [finding.to_safe_dict() for finding in findings],
     }
-    logger.warning("Codex proposal validation diagnostics: %s", json.dumps(
+    logger.warning("Python proposal validation diagnostics: %s", json.dumps(
         diagnostic, ensure_ascii=True, sort_keys=True, separators=(",", ":")
     ))
 
@@ -343,7 +310,7 @@ def load_workspace_context(db_path: Path, *, sandboxed: bool = True) -> Workspac
     exchange = load_chatgpt_exchange_settings(db_path)
     metrics = get_athlete_metrics(db_path)
     today = date.today()
-    start = max(today, _as_date(settings.get("plan_start_date"), today))
+    start = max(today + timedelta(days=1), _as_date(settings.get("plan_start_date"), today))
     event = _as_date(settings.get("plan_event_date"), today)
     preferences = {
         preference: str(exchange.get(setting, "") or "")
@@ -405,7 +372,7 @@ def validate_workspace_context(context: WorkspaceContext) -> tuple[str, ...]:
     if context.event_date < context.plan_start:
         errors.append("The event date must be on or after the plan start date.")
     if context.horizon_days > 366:
-        errors.append("The Codex prototype supports at most 366 plan days.")
+        errors.append("The planner supports at most 366 plan days.")
     if context.hrmax is not None and context.lthr is not None:
         if context.lthr >= context.hrmax:
             errors.append("LTHR must be lower than HRmax.")
@@ -420,8 +387,10 @@ def build_workspace_packet(context: WorkspaceContext) -> dict[str, Any]:
         context.db_path,
         as_of=date.today(),
         plan_start=context.plan_start,
-        lookback_days=context.lookback_weeks * 7,
+        # Include the ongoing week in addition to the selected complete weeks.
+        lookback_days=context.lookback_weeks * 7 + date.today().weekday() + 1,
         recent_activity_limit=40,
+        include_plan_notes=True,
         plan_horizon_days=context.horizon_days,
         preferences=context.preferences,
         plan_context={
@@ -749,8 +718,6 @@ def save_review_to_database(
     """Apply an explicitly reviewed proposal to the controller's database."""
     if not review.can_apply:
         raise ValueError("proposal has validation errors and cannot be applied")
-    return save_imported_plan(context.db_path, review.plan)
-
-
-def codex_executable() -> str | None:
-    return find_codex_cli()
+    if date.fromisoformat(review.plan.day_plans[0].iso_date) <= date.today():
+        raise ValueError("This proposal now includes today or past dates. Generate a fresh future-only proposal.")
+    return save_imported_plan(context.db_path, review.plan, source="python_rules")

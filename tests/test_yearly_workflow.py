@@ -122,7 +122,7 @@ def test_add_edit_remove_auto_proposal_apply_only_on_acceptance(tmp_path):
         generation.apply_season_preview(db, state.preview, approved_by="TEST", acknowledge_warnings=True)
         s = intent.get_season(db, s.season_id)
         assert workflow.read_state(db, s.season_id).status == "current"
-    assert intent.list_events(db, s.season_id)[0].draft.status == "cancelled"
+    assert intent.list_events(db, s.season_id) == ()
     assert len(generation.list_applications(db, s.season_id)) == 4
 
 

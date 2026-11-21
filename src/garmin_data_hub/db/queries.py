@@ -2071,11 +2071,15 @@ def refresh_persisted_activity_metrics(
     start_ts_iso: str | None = None,
     lthr: int | None = None,
     excluded_activity_ids: Iterable[int] | None = None,
+    *,
+    summary_only: bool = False,
 ) -> dict[str, int]:
     """Refresh persisted `activity_metrics` fields after sync.
 
     Updates are based on `activity` + `activity_trackpoints` so pages can read
-    precomputed values without connection-local temp tables.
+    precomputed values without connection-local temp tables. ``summary_only``
+    uses only the upstream activity summary; trackpoint-derived fields remain
+    unavailable. It does not read or reconcile archives.
     """
     summary = {
         "target_activities": 0,
@@ -2217,13 +2221,14 @@ def refresh_persisted_activity_metrics(
             int(effective_ftp) if effective_ftp else None,
             resting_hr,
         )
-        _refresh_trackpoint_derived_metrics(
-            conn,
-            candidate_ids,
-            int(effective_ftp) if effective_ftp else None,
-        )
+        if not summary_only:
+            _refresh_trackpoint_derived_metrics(
+                conn,
+                candidate_ids,
+                int(effective_ftp) if effective_ftp else None,
+            )
 
-        if effective_lthr:
+        if effective_lthr and not summary_only:
             z1_upper = float(effective_lthr) * 0.50
             z2_upper = float(effective_lthr) * 0.70
             z3_upper = float(effective_lthr) * 0.85

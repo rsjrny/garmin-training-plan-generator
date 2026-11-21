@@ -24,101 +24,70 @@ Developer documentation: [Developer guide](docs/developer-guide.md) covers setup
 - Activity analysis with map and detail views
 - Derived metrics including HR zones, TRIMP/TSS, FTP estimates, and power zones
 - Charts for training load, pace/power trends, and power profile analysis
-- AI-first planning with a deterministic rule-based baseline/fallback
-- Account-authenticated Codex CLI plan generation
-- Shared local training-policy validation across baseline and AI plans
+- Python rules analyze completed runs and propose future training updates
+- Offline plan generation without AI or an account sign-in
+- Shared local training-policy validation across baseline and adaptive plans
 - Local-first operation with SQLite storage
 - Persistent season calendars with multiple running events and A/B/C priorities
 
-## AI Coaching Workspace
+## Python training updates
 
-The dedicated **Codex Plan Workspace** is the recommended personalized-plan path
-and supports an API-key-free, account-authenticated Codex CLI round trip:
+Open **Single-event Coach** to analyze completed runs and update future workouts
+without AI, Node.js, npm, a Codex login, or a network connection.
 
-1. Configure the event and training settings on Plan.
-2. Add optional schedule, injury, strength, and nutrition constraints.
-3. Generate a structured proposal through the locally installed, signed-in Codex CLI.
-4. Review the plain-language summary, policy results, macros, and exact database changes.
-5. Explicitly approve the plan before it is written to SQLite.
+1. Configure the event and training settings on Plan in single-event mode.
+2. Choose the training-history window and **Analyze runs & generate proposal**.
+3. Review the explanation, warnings, daily plan, macro templates, and exact changes.
+4. Acknowledge the review and apply the proposal.
 
-The Coach page checks Node.js, npm, the Codex CLI, and the saved Codex login on
-first use. Detection runs only version and login-status checks; it never invokes
-an installer. If a command is missing or broken, **Install missing tools** shows
-the exact changes and requires an explicit consent checkbox.
-On Windows it installs the Node.js LTS package through WinGet (which includes
-npm), then installs `@openai/codex` through npm only if Codex is still missing.
-Commands that pass a real `--version` check are not upgraded or replaced.
+The replacement starts tomorrow or the configured future start, whichever is
+later. Completed and historical dates are excluded. An existing schedule keeps
+its rest dates, strength sessions, taper, and race; an empty schedule receives a
+rule-based baseline. The yearly-plan workflow retains its separate Python
+scheduler and reviewed revision process.
 
-Choose **Sign in to Codex** to open the official `codex login` terminal/browser
-flow, then return to the Coach page and choose **Check again**. Garmin Data Hub
-does not collect or store the Codex account password, browser MFA response, or
-CLI authentication file. Codex sign-in is separate from the Garmin login stored
-in Windows Credential Manager.
+The volume rule uses four complete Monday-Sunday weeks of running history,
+including zero-run weeks. At least four runs across two active weeks, complete
+duration data, and a history window covering all four weeks are required. The
+initial weekly ceiling is 105% of the lower of the four-week and last-two-week
+average running minutes. The ceiling rises 5% per seven-day plan block, with
+proportional ceilings for partial blocks. Planned volume is reduced only when
+it exceeds that ceiling; adjusted sessions use easy intensity. Existing planned
+progression remains within those ceilings. Repeating generation with unchanged
+history does not repeatedly shrink workouts.
 
-Manual recovery commands are:
+Insufficient history produces a warning and leaves existing workloads unchanged;
+a new baseline is explicitly identified as unpersonalized. Two complete weeks
+without runs after sufficient older history require a manually reviewed return
+plan. Python rules do not interpret written injury, schedule, equipment, or diet
+notes, infer readiness, or change heart-rate thresholds. Macro ranges are general
+scheduled-demand templates. Those notes and limitations remain visible for review.
+
+## Planning architecture
+
+The Python proposal engine is read-only. The existing strict proposal contract
+and local policy engine still check race day, session limits, hard-day spacing,
+weekly progression, strength frequency, long-session placement, and methodology.
+A rejected proposal cannot be applied. Generation does not change the calendar.
+
+Approved changes are saved atomically with source `python_rules`, a recovery
+snapshot, an import audit record, and stale-plan protection. Native yearly plans
+cannot be overwritten by the single-event writer. Historical Codex imports remain
+readable; **Ask Coach** remains a separate optional AI chat and never edits plans.
+
+You can also run the same engine as a Python script:
 
 ```powershell
-winget install --id OpenJS.NodeJS.LTS --exact --source winget
-npm install --global @openai/codex
-codex login
-codex login status
+python -m garmin_data_hub.cli_plan_update --db path/to/garmin.db --output proposal.json
+# Review the displayed changes and proposal.json, then apply that exact file:
+python -m garmin_data_hub.cli_plan_update --db path/to/garmin.db --apply-proposal proposal.json
 ```
 
-See the official [Codex CLI installation guide](https://learn.chatgpt.com/docs/codex/cli),
-[Codex authentication guide](https://learn.chatgpt.com/docs/auth), and
-[Node.js downloads](https://nodejs.org/en/download) if WinGet or npm is blocked
-by an administrator, proxy, or offline environment.
+`garmin-plan-update` provides the same commands after installing the package.
+An old proposal is rejected if its planning context or active calendar changed.
 
-The packet includes summarized activities and bounded plan context. It excludes
-GPS routes, raw trackpoints, exact activity times, device identifiers, file
-paths, and raw Garmin JSON. The automated path starts `codex exec` in a read-only,
-ephemeral, isolated directory and reuses the user's saved Codex/ChatGPT CLI login.
-Garmin Data Hub does not use the OpenAI SDK, make a direct API call, read an API
-key, or save authentication in SQLite.
-
-Workspace constraints and the selected training-history window are saved in the
-local SQLite settings database and restored when the application is reopened.
-
-Accepted plans replace only their declared future date window. The save is one
-atomic transaction: previous state is archived in `plan_import_history`, exact
-duration/distance/TSS values are written to `planned_workout`, and Plan Review's
-active snapshot is updated. A failed write is rolled back without a partial
-calendar change.
-
-## Planning Architecture
-
-The application uses an **AI-first, rules-governed** planning model:
-
-1. Garmin history, the active plan, event settings, and athlete preferences are
-   assembled into a privacy-minimized coaching packet.
-2. Codex CLI proposes and explains a
-   structured plan.
-3. A local deterministic policy engine checks the proposal before it can be
-   saved. Checks include race-day correctness, daily and weekly session limits,
-   age-based hard-session limits, hard-day separation, run-volume progression,
-   workload caps, strength frequency, long-session placement, and known-duration
-   80/20 distribution.
-4. The athlete reviews a plain-language summary and exact database differences.
-5. An approved plan is saved atomically with provenance and a recovery snapshot.
-
-The single-event planning choice on Plan retains a deterministic rule-based generator as an offline
-baseline and fallback. Choose **Generate offline baseline** to update the active
-calendar without creating a file, or **Generate baseline + workbook** to also
-write the configured `.xlsx` workbook. Both paths show the affected date range
-for confirmation, validate the result with the local policy engine, and replace
-only workouts from the plan start through the event date. A failed validation,
-workbook preparation, or database transaction leaves the active plan unchanged.
-The workbook button exposes **Download last workbook** after a successful export.
-Offline generation needs no Node.js, npm, Codex login, or network connection.
-The policy code remains authoritative; AI cannot bypass it.
-
-AI plans include actual scheduled strength sessions in full Base, Build, and
-Peak weeks. They also include one food-agnostic macro target for every plan date:
-carbohydrate, protein, and fat ranges in g/kg plus optional during-training
-carbohydrate in g/hour. These educational suggestions are validated, displayed
-with the calendar, and stored with the accepted plan; they do not prescribe
-specific foods or medical nutrition treatment. The offline baseline schedules
-alternating strength sessions but does not invent individualized macro targets.
+**Generate offline baseline** and **Generate baseline + workbook** remain available
+on Plan for a fresh template and optional `.xlsx` export.
 
 ## Season calendars
 
@@ -155,6 +124,12 @@ canonical schedule, phases, weekly/event workload and conflicts. For 80/20, save
 LTHR and confirm it is a measured running threshold; for Maffetone, select and confirm
 an adjustment. Save starting weekly running minutes before previewing: this UI
 does not import covered Garmin history. Incomplete intent may still be saved.
+
+**Remove** deletes an event from the event calendar, including events already
+cancelled. Cancelled and skipped events are hidden by default; use **Show cancelled
+and skipped events** to edit or remove them. Cancelled and removed events disappear
+from timeline markers immediately. Accept the prepared proposal to recalculate
+future workouts; saved plan history and protected workouts remain available.
 
 Workout cards show **Heart rate** from the saved planning prescription: 80/20 uses
 the confirmed running LTHR, and Maffetone uses age and the confirmed adjustment.
@@ -257,7 +232,7 @@ The primary desktop interface is implemented under `src/garmin_data_hub/ui_niceg
 - **Plan** - weekly calendar/table views, offline baseline/workbook generation, event settings, HR thresholds, and active calendar review
 - **Browse races** - in-app race websites where permitted, regular-browser fallback and locally saved site bookmarks
 - **Seasons** - event priorities and tuning, preparation/conflict review, availability, yearly preview, protected regeneration, reviewed apply, revision history, and explicit plan linking
-- **Codex Coach** - account-authenticated generation, deterministic validation, exact diff, and explicit approval
+- **Single-event Coach** - local Python analysis, policy validation, exact diff, and explicit approval
 - **Compliance** - reviewed activity matching, completed/partial/moved/missed sessions, extras, training-day streaks and weekly volume/variance
 - **Data Query** - guarded read-only SQL and advanced garmin_mcp calls
 - **Settings** - persistent distance units and activity, chart, dashboard, and sync defaults
@@ -335,14 +310,18 @@ distance. Choose a date range and schedule, then click a workout (or **Inspect
 session** on a phone) to review an association. **Review clear suggestions** opens
 an explicitly selected batch; no suggestion counts as completion until confirmed.
 Moved sessions retain their planned date and show whether recorded amounts were
-completed or partial. Confirmation permanently reserves that activity for one
-workout, including older saved workouts without requiring conversion. Existing
+completed or partial. Confirmation associates that activity with one
+workout, including older saved workouts without requiring conversion. Use
+**Unlink activity** in session details to correct a mistaken association, then
+review the activity against the correct session. Unlinking records the correction
+and reason in match history. Existing
 confirmed associations remain intact through yearly regeneration and redo.
 
 Weekly summaries use all-sport time and running distance on actual activity
 dates; missing measures and incomplete plan coverage leave variance unavailable.
 Streaks describe the selected view. On source-app restart, additive schema v17
 initializes empty match-review/history storage; only explicit reviews add matches.
+Schema v18 enables reviewed unlinking for existing confirmed matches.
 See the [matching policy](docs/workout-compliance-policy.md).
 
 Charts **Plan comparison** shows weekly planned duration/distance, actual selected
@@ -465,7 +444,7 @@ garmin-data-hub --browser
 ```
 
 `--source-db` selects an explicit live SQLite path; `--preview-db` selects an
-explicit sandbox copy. Codex generation runs in a cancellable background worker,
+explicit sandbox copy. Python plan generation runs in a cancellable background worker,
 while stale-response checks, locked settings, the local training policy, exact
 database changes, and explicit acknowledgement remain mandatory.
 

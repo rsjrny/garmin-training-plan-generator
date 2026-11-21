@@ -71,6 +71,7 @@ def register_seasons_page(db_path: Path, *, sandboxed: bool) -> None:
         ui.add_css(".season-form { grid-template-columns: repeat(2,minmax(0,1fr)); }"
                    "@media(max-width:600px) { .season-form { grid-template-columns:minmax(0,1fr); } }")
         selected = {"id": season_id}
+        event_view = {"show_inactive": False}
         # Editors outlive refreshed intent cards, so another tab cannot close a
         # user's open editor or discard its optimistic version.
         dialogs = ui.element("div")
@@ -329,7 +330,7 @@ def register_seasons_page(db_path: Path, *, sandboxed: bool) -> None:
         def remove_event(season: plans.Season, event: plans.SeasonEvent) -> None:
             with dialogs, ui.dialog() as dialog, ui.card().classes("w-full max-w-lg"):
                 ui.label(f"Remove {event.draft.name}?").classes("text-xl font-semibold break-words")
-                ui.label("This event will be cancelled; its history and applied schedule are retained until you accept an updated proposal." if season.plan_id else "This draft event will be deleted.").classes("break-words")
+                ui.label("This event will be deleted from your event calendar. Saved plan history is retained; accept the updated proposal to change future workouts." if season.plan_id else "This draft event will be deleted.").classes("break-words")
                 ui.label("Removing a C marker leaves planned workouts unchanged." if event.draft.priority == "C" else "The proposal recalculates future preparation, taper, event and recovery influence and reconnects neighboring phases. Completed and protected workouts remain.").classes("text-sm break-words")
                 error = ui.label("").classes("text-red-800 break-words")
 
@@ -548,9 +549,16 @@ def register_seasons_page(db_path: Path, *, sandboxed: bool) -> None:
                     if season.status != "archived":
                         ui.button("Add event", icon="add", on_click=lambda: event_editor(season))
                 ui.label("A: primary peak goal · B: supporting preparation · C: calendar marker, training unchanged").classes("text-sm text-slate-600")
-                if not events:
-                    ui.label("No events yet.")
-                for event in events:
+                if any(e.draft.status in {"cancelled", "skipped"} for e in events):
+                    def show_inactive_changed(e):
+                        event_view["show_inactive"] = e.value
+                        content.refresh()
+                    ui.checkbox("Show cancelled and skipped events", value=event_view["show_inactive"],
+                                on_change=show_inactive_changed).props('aria-label="Show cancelled and skipped events"')
+                visible_events = [e for e in events if event_view["show_inactive"] or e.draft.status in {"planned", "completed"}]
+                if not visible_events:
+                    ui.label("No active events." if events else "No events yet.")
+                for event in visible_events:
                     draft = event.draft
                     with ui.card().classes("gdh-card w-full min-w-0"):
                         with ui.row().classes("w-full items-start justify-between gap-3 flex-col sm:flex-row"):

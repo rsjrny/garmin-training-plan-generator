@@ -212,6 +212,158 @@ def test_rejected_pair_suppressed_and_explicit_reconsideration_allowed(tmp_path,
     assert service.compliance_view(path)["data"]["totals"]["completed"] == 1
 
 
+@pytest.mark.parametrize("native", [True, False])
+def test_unlink_frees_activity_for_correct_workout_and_keeps_review_history(tmp_path, clock, native):
+    path = database(tmp_path, native)
+    with sqlite3.connect(path) as conn:
+        conn.execute(
+            "INSERT INTO planned_workout(scheduled_date,workout_name,planned_duration_s,structure_json) VALUES(?,?,?,?)",
+            ("2026-10-02", "Correct workout", 3000, json.dumps(dict(workout=dict(sport="run")))),
+        )
+    initial = service.compliance_view(path)
+    source_key = initial["data"]["workouts"][0]["key"]
+    decide(path, initial, key=source_key)
+    before = get_active_plan_sha256(path)
+    view = service.compliance_view(path, start="2026-10-02", end="2026-10-02")
+    original_match = next(m for m in view["snapshot"]["matches"] if m["status"] == "CONFIRMED")
+    assert all(w["key"] != source_key for w in view["data"]["workouts"])
+    assert decide(path, view, key=source_key, status="UNLINKED")["status"] == "applied"
+    assert decide(path, view, key=source_key, status="UNLINKED")["status"] == "duplicate"
+    refreshed = service.compliance_view(path)
+    assert refreshed["data"]["totals"]["completed"] == 0
+    assert all(w["activity_id"] is None for w in refreshed["snapshot"]["workouts"])
+    with sqlite3.connect(path) as conn:
+        receipt = json.loads(conn.execute(
+            "SELECT review_json FROM workout_compliance_review WHERE review_id=?", (view["review_id"],)
+        ).fetchone()[0])
+        assert receipt["evidence"][0]["match"] == original_match
+        assert conn.execute("SELECT COUNT(*) FROM workout_compliance_review").fetchone()[0] == 2
+        assert conn.execute("SELECT duration_seconds FROM activity WHERE activity_id=1").fetchone()[0] == 3000
+    correct = next(w for w in refreshed["data"]["workouts"] if w["title"] == "Correct workout")
+    decide(path, refreshed, key=correct["key"])
+    final = service.compliance_view(path)
+    assert next(w for w in final["data"]["workouts"] if w["key"] == correct["key"])["status"] == "Completed"
+    assert next(w for w in final["snapshot"]["workouts"] if w["key"] == source_key)["activity_id"] is None
+    assert get_active_plan_sha256(path) == before
+
+
+@pytest.mark.parametrize("native", [True, False])
+@pytest.mark.parametrize("stage", ["after_receipt", "after_decision"])
+def test_unlink_failure_rolls_back_review_and_association(tmp_path, clock, native, stage):
+    path = database(tmp_path, native)
+    decide(path, service.compliance_view(path))
+    view = service.compliance_view(path)
+
+    def fail(name, conn):
+        if name == stage:
+            raise RuntimeError("Injected unlink failure")
+
+    with pytest.raises(RuntimeError, match="Injected unlink"):
+        decide(path, view, status="UNLINKED", hook=fail)
+    assert service.compliance_view(path)["snapshot"]["matches"] == view["snapshot"]["matches"]
+    with sqlite3.connect(path) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM workout_compliance_review").fetchone()[0] == 1
+    decide(path, view, status="UNLINKED")
+
+
+@pytest.mark.parametrize("native", [True, False])
+def test_stale_unlink_cannot_remove_a_reconfirmed_match(tmp_path, clock, native):
+    path = database(tmp_path, native)
+    decide(path, service.compliance_view(path))
+    old_view = service.compliance_view(path)
+    decide(path, service.compliance_view(path), status="UNLINKED")
+    decide(path, service.compliance_view(path))
+    with pytest.raises(service.StaleMatchReviewError):
+        decide(path, old_view, status="UNLINKED")
+    assert service.compliance_view(path)["data"]["totals"]["completed"] == 1
+
+
+@pytest.mark.parametrize("native", [True, False])
+def test_unlink_allows_unusable_activity_evidence_but_requires_review_at_sql_boundary(tmp_path, clock, native):
+    path = database(tmp_path, native)
+    decide(path, service.compliance_view(path))
+    table = "activity_workout_match" if native else "legacy_activity_workout_match"
+    with sqlite3.connect(path) as conn:
+        with pytest.raises(sqlite3.IntegrityError, match="immutable"):
+            conn.execute(f"UPDATE {table} SET status='REJECTED' WHERE status='CONFIRMED'")
+        conn.execute("UPDATE activity SET start_time_local='invalid', activity_type='cycling'")
+    decide(path, service.compliance_view(path), status="UNLINKED")
+    assert service.compliance_view(path)["data"]["totals"]["completed"] == 0
+
+
+@pytest.mark.parametrize("native", [True, False])
+def test_old_unlink_receipt_cannot_be_replayed_against_a_new_confirmation(tmp_path, clock, native):
+    path = database(tmp_path, native)
+    decide(path, service.compliance_view(path))
+    view = service.compliance_view(path)
+    decide(path, view, status="UNLINKED")
+    decide(path, service.compliance_view(path))
+    with sqlite3.connect(path) as conn:
+        reviewed_at = conn.execute(
+            "SELECT created_at_utc FROM workout_compliance_review WHERE review_id=?", (view["review_id"],)
+        ).fetchone()[0]
+        note = "Unlinked by explicit match review " + view["review_id"]
+        with pytest.raises(sqlite3.IntegrityError, match="immutable"):
+            if native:
+                conn.execute(
+                    "UPDATE activity_workout_match SET status='REJECTED', reviewer='tester', reason=?, updated_at_utc=?",
+                    (note, reviewed_at),
+                )
+            else:
+                conn.execute(
+                    "UPDATE legacy_activity_workout_match SET status='REJECTED', reviewer='tester', reason=?, updated_at_utc=?, review_id=?",
+                    (note, reviewed_at, view["review_id"]),
+                )
+
+
+def v17_confirmed_database(tmp_path, native):
+    path = database(tmp_path, native)
+    decide(path, service.compliance_view(path))
+    sql = schema_sql_path().read_text(encoding="utf8")
+    with sqlite3.connect(path) as conn:
+        conn.execute("DELETE FROM schema_migrations WHERE version>=18")
+        conn.execute("DROP TRIGGER trg_activity_workout_match_confirmed_no_update")
+        conn.execute("DROP TRIGGER trg_legacy_match_update")
+        migrate._migration_10_add_activity_workout_match(conn, sql)
+        migrate._migration_17_add_workout_compliance(conn, sql)
+    return path
+
+
+@pytest.mark.parametrize("native", [True, False])
+def test_v18_upgrade_preserves_existing_confirmations_and_enables_unlink(tmp_path, clock, native):
+    path = v17_confirmed_database(tmp_path, native)
+    before = service.compliance_view(path)
+    with sqlite3.connect(path) as conn:
+        migrate.apply_schema(conn, schema_sql_path())
+        migrate.apply_schema(conn, schema_sql_path())
+        assert migrate.get_current_schema_version(conn) == 18
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+    assert service.compliance_view(path)["snapshot"]["matches"] == before["snapshot"]["matches"]
+    decide(path, service.compliance_view(path), status="UNLINKED")
+
+
+def test_v18_failure_rolls_back_trigger_changes_and_version(tmp_path, clock, monkeypatch):
+    path = v17_confirmed_database(tmp_path, True)
+    real = migrate._migration_18_add_activity_unlinking
+
+    def fail(conn, sql):
+        real(conn, sql)
+        raise sqlite3.OperationalError("Injected v18 failure")
+
+    monkeypatch.setattr(migrate, "_migration_18_add_activity_unlinking", fail)
+    with sqlite3.connect(path) as conn:
+        trigger_before = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE name='trg_activity_workout_match_confirmed_no_update'"
+        ).fetchone()[0]
+        with pytest.raises(sqlite3.OperationalError, match="Injected v18"):
+            migrate.apply_schema(conn, schema_sql_path())
+        assert migrate.get_current_schema_version(conn) == 17
+        assert conn.execute(
+            "SELECT sql FROM sqlite_master WHERE name='trg_activity_workout_match_confirmed_no_update'"
+        ).fetchone()[0] == trigger_before
+        assert conn.execute("SELECT status FROM activity_workout_match").fetchone()[0] == "CONFIRMED"
+
+
 def test_untyped_legacy_review_supplies_sport_without_rewriting_original(tmp_path,clock):
     path = database(tmp_path,False)
     with sqlite3.connect(path) as conn:
@@ -293,7 +445,7 @@ def test_confirm_rejects_competing_existing_candidates_and_keeps_confirmed_recor
     with sqlite3.connect(path) as conn:
         assert conn.execute("SELECT status FROM activity_workout_match WHERE activity_workout_match_id=?",(candidate.activity_workout_match_id,)).fetchone()[0] == "CONFIRMED"
     confirmed = service.compliance_view(path)
-    with pytest.raises(service.MatchReviewError,match="immutable"):
+    with pytest.raises(service.MatchReviewError,match="confirmed match"):
         decide(path,confirmed,status="REJECTED")
 
 
@@ -326,7 +478,7 @@ def test_v17_upgrade_and_repair_are_additive_and_idempotent(tmp_path):
     with sqlite3.connect(path) as conn:
         migrate.apply_schema(conn,schema_sql_path())
         migrate.apply_schema(conn,schema_sql_path())
-        assert migrate.get_current_schema_version(conn) == 17
+        assert migrate.get_current_schema_version(conn) == migrate.CURRENT_SCHEMA_VERSION
         assert conn.execute("SELECT COUNT(*) FROM workout_compliance_review").fetchone()[0] == 0
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
     assert get_active_plan_sha256(path) == before

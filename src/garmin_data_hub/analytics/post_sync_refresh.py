@@ -14,8 +14,14 @@ def refresh_post_sync_tables(
     activity_ids: list[int] | None = None,
     start_ts_iso: str | None = None,
     excluded_activity_ids: list[int] | None = None,
+    summary_only_activity_ids: list[int] | None = None,
 ) -> dict[str, int]:
-    """Refresh app-owned derived tables after garmin-givemydata sync completes."""
+    """Refresh app-owned derived tables after garmin-givemydata sync completes.
+
+    Settled archives without usable records remain excluded from trackpoint
+    refresh, but their independent activity-summary metrics can be updated.
+    Unreconciled archives and integrity/parser failures remain fully excluded.
+    """
     summary = {
         "target_activities": 0,
         "rows_upserted": 0,
@@ -68,6 +74,26 @@ def refresh_post_sync_tables(
             )
             for key in summary:
                 summary[key] += int(topoff_summary.get(key, 0) or 0)
+
+    # This pass also runs when sync found no new or changed activities. Only
+    # explicit settled reconciliation outcomes may enter it, and only while
+    # their stored trackpoint series is empty. Do not invent missing samples.
+    summary_ids = sorted(set(summary_only_activity_ids or ()) & set(excluded_activity_ids or ()))
+    if summary_ids:
+        stale_ids = set(queries.list_activities_needing_metrics(conn))
+        eligible_ids = []
+        for activity_id in summary_ids:
+            if activity_id in stale_ids and conn.execute(
+                "SELECT 1 FROM activity_trackpoints WHERE activity_id=? LIMIT 1",
+                (activity_id,),
+            ).fetchone() is None:
+                eligible_ids.append(activity_id)
+        if eligible_ids:
+            summary_refresh = queries.refresh_persisted_activity_metrics(
+                conn, activity_ids=eligible_ids, lthr=effective_lthr, summary_only=True,
+            )
+            for key in summary:
+                summary[key] += int(summary_refresh.get(key, 0) or 0)
 
     return summary
 

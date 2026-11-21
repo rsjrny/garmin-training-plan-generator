@@ -5,7 +5,7 @@ import sqlite3
 
 logger = logging.getLogger(__name__)
 
-CURRENT_SCHEMA_VERSION = 17
+CURRENT_SCHEMA_VERSION = 18
 
 
 def _ensure_schema_migrations_table(conn: sqlite3.Connection) -> None:
@@ -715,7 +715,8 @@ def _migration_16_add_workout_removal(conn: sqlite3.Connection, schema_sql: str)
 
 def _migration_17_add_workout_compliance(conn: sqlite3.Connection, schema_sql: str) -> None:
     marker = "--  A4C) REVIEWED WORKOUT COMPLIANCE (DATA HUB-OWNED)"
-    end_marker = "--  A5) EDITABLE SEASON PLANNING INTENT (DATA HUB-OWNED)"
+    unlink_marker = "--  A4U) REVIEWED ACTIVITY UNLINKING (DATA HUB-OWNED)"
+    end_marker = unlink_marker if unlink_marker in schema_sql else "--  A5) EDITABLE SEASON PLANNING INTENT (DATA HUB-OWNED)"
     try:
         ddl = schema_sql[schema_sql.index(marker):]
         ddl = ddl[:ddl.index(end_marker)]
@@ -731,6 +732,26 @@ def _migration_17_add_workout_compliance(conn: sqlite3.Connection, schema_sql: s
             statement = ""
     if statement.strip():
         raise sqlite3.OperationalError("incomplete compliance schema")
+
+
+def _migration_18_add_activity_unlinking(conn: sqlite3.Connection, schema_sql: str) -> None:
+    marker = "--  A4U) REVIEWED ACTIVITY UNLINKING (DATA HUB-OWNED)"
+    end_marker = "--  A5) EDITABLE SEASON PLANNING INTENT (DATA HUB-OWNED)"
+    try:
+        ddl = schema_sql[schema_sql.index(marker):]
+        ddl = ddl[:ddl.index(end_marker)]
+    except ValueError as exc:
+        raise sqlite3.OperationalError("activity unlinking schema marker is missing") from exc
+    statement = ""
+    for line in ddl.splitlines():
+        if line.lstrip().startswith("--"):
+            continue
+        statement += line + "\n"
+        if sqlite3.complete_statement(statement):
+            conn.execute(statement.strip())
+            statement = ""
+    if statement.strip():
+        raise sqlite3.OperationalError("incomplete activity unlinking schema")
 
 
 def apply_schema(conn: sqlite3.Connection, schema_path: Path | None = None) -> None:
@@ -814,6 +835,8 @@ def apply_schema(conn: sqlite3.Connection, schema_path: Path | None = None) -> N
          lambda: _migration_16_add_workout_removal(conn, schema_sql)),
         (17, "add reviewed workout compliance and legacy matches",
          lambda: _migration_17_add_workout_compliance(conn, schema_sql)),
+        (18, "add reviewed activity unlinking",
+         lambda: _migration_18_add_activity_unlinking(conn, schema_sql)),
     ]
 
     current_version = _get_current_schema_version(conn)
@@ -871,6 +894,8 @@ def apply_schema(conn: sqlite3.Connection, schema_path: Path | None = None) -> N
             _migration_16_add_workout_removal(conn, schema_sql)
         if recorded_version >= 17:
             _migration_17_add_workout_compliance(conn, schema_sql)
+        if recorded_version >= 18:
+            _migration_18_add_activity_unlinking(conn, schema_sql)
 
     except Exception:
         conn.execute("ROLLBACK TO SAVEPOINT repair_additive_schema")

@@ -13,6 +13,59 @@ from test_plan_revision_persistence import _fitzgerald_candidate, _approve
 
 
 @pytest.mark.browser
+def test_cancelled_event_is_hidden_and_remove_deletes_it(tmp_path, monkeypatch, browser_artifacts):
+    from garmin_data_hub.services import season_plans as intent
+    from test_yearly_plan import active
+
+    db, season = active(tmp_path, monkeypatch, [intent.EventDraft("Practice race", "2027-05-16", "5K", "C")])
+    event = list_events(db, season.season_id)[0]
+    original_hash = get_active_plan_sha256(db)
+    process = _start_server(db, port := _free_loopback_port())
+    errors = []
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            page = browser.new_page(viewport={"width": 390, "height": 844})
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            base = f"http://127.0.0.1:{port}"
+            events_url = base + f"/seasons?season_id={season.season_id}&section=events"
+            page.goto(events_url, wait_until="networkidle")
+            page.get_by_role("button", name=f"Edit event {event.event_id}", exact=True).click()
+            dialog = page.get_by_role("dialog")
+            dialog.get_by_text("Advanced event options", exact=True).click()
+            dialog.get_by_label("Event status", exact=True).click()
+            page.get_by_role("option", name="Cancelled", exact=True).click()
+            dialog.get_by_role("button", name="Save event", exact=True).click()
+            expect(page.get_by_text("No active events.", exact=True)).to_be_visible()
+            expect(page.get_by_role("button", name=f"Remove event {event.event_id}", exact=True)).to_have_count(0)
+            page.get_by_label("Show cancelled and skipped events", exact=True).click()
+            expect(page.get_by_text("Practice race", exact=True)).to_be_visible()
+            page.screenshot(path=str(browser_artifacts / "cancelled_event_390.png"), full_page=True)
+            page.goto(base + f"/?season_id={season.season_id}&year=2027", wait_until="networkidle")
+            page.get_by_text("Yearly training plan", exact=True).wait_for()
+            page.get_by_test_id("focus-recent").wait_for(state="attached")
+            expect(page.locator(".d1-event")).to_have_count(0)
+            page.goto(events_url, wait_until="networkidle")
+            page.get_by_label("Show cancelled and skipped events", exact=True).click()
+            page.get_by_role("button", name=f"Remove event {event.event_id}", exact=True).click()
+            dialog = page.get_by_role("dialog")
+            expect(dialog.get_by_text("This event will be deleted from your event calendar.", exact=False)).to_be_visible()
+            dialog.get_by_role("button", name="Confirm removal", exact=True).click()
+            expect(page.get_by_text("No events yet.", exact=True)).to_be_visible()
+            assert list_events(db, season.season_id) == ()
+            assert get_active_plan_sha256(db) == original_hash
+            page.goto(base + f"/?season_id={season.season_id}&year=2027", wait_until="networkidle")
+            page.get_by_text("Yearly training plan", exact=True).wait_for()
+            page.get_by_test_id("focus-recent").wait_for(state="attached")
+            expect(page.locator(".d1-event")).to_have_count(0)
+            browser.close()
+    finally:
+        server = _stop_server(process)
+    assert not errors, errors
+    assert "Traceback" not in application_logs(server), server
+
+
+@pytest.mark.browser
 def test_season_calendar_edit_link_and_stale_editor(tmp_path, browser_artifacts):
     db = _test_database(tmp_path)
     candidate = _fitzgerald_candidate()
@@ -127,7 +180,8 @@ def test_season_calendar_edit_link_and_stale_editor(tmp_path, browser_artifacts)
             page.get_by_role("dialog").get_by_role("button", name="Close event editor", exact=True).click()
             page.get_by_role("button", name=f"Remove event {events[1].event_id}", exact=True).click()
             page.get_by_role("dialog").get_by_role("button", name="Confirm removal", exact=True).click()
-            page.get_by_text("2026-10-17 · Marathon · Trail · Cancelled", exact=True).wait_for()
+            expect(page.get_by_role("button", name=f"Remove event {events[1].event_id}", exact=True)).to_have_count(0)
+            assert all(e.event_id != events[1].event_id for e in list_events(db, season.season_id))
             assert get_active_plan_sha256(db) == original_hash
             more_options(page)
             page.get_by_role("button", name="Archive yearly plan", exact=True).click()

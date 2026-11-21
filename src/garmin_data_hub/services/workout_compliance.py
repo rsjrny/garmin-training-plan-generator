@@ -146,6 +146,16 @@ def _read_snapshot(conn, start, end, window, today):
             if current and m["status"] == "CONFIRMED" and current["sport"] == "UNKNOWN":
                 current["sport"] = m["reviewed_sport"]
                 current["sport_from_review"] = True
+    for match in matches:
+        prefix = "Unlinked by explicit match review "
+        if match["status"] == "REJECTED" and (match.get("reason") or "").startswith(prefix):
+            receipt = conn.execute(
+                "SELECT reason FROM workout_compliance_review WHERE review_id=?",
+                (match["reason"][len(prefix):],),
+            ).fetchone()
+            if receipt:
+                match["unlinked"] = True
+                match["unlink_reason"] = receipt[0]
     confirmed = [m for m in matches if m["status"] == "CONFIRMED"]
     if len({m["activity_id"] for m in confirmed}) != len(confirmed) or len({m["workout_key"] for m in confirmed}) != len(confirmed):
         raise MatchReviewError("Confirmed associations conflict. Repair the evidence before reviewing new matches.")
@@ -220,8 +230,11 @@ def review_pairs(db_path, view, decisions, *, reviewer, reason, failure_hook=Non
     if not decisions or len(decisions) > 200:
         raise MatchReviewError("Select 1–200 activity/workout pairs to review.")
     decisions = [dict(d) for d in decisions]
-    if any(set(d) != {"workout_key","activity_id","status"} or type(d["activity_id"]) is not int or d["status"] not in {"CONFIRMED","REJECTED"} for d in decisions):
+    if any(set(d) != {"workout_key","activity_id","status"} or type(d["activity_id"]) is not int or d["status"] not in {"CONFIRMED","REJECTED","UNLINKED"} for d in decisions):
         raise MatchReviewError("Invalid match review selection.")
+    unlinking = any(d["status"] == "UNLINKED" for d in decisions)
+    if unlinking and any(d["status"] != "UNLINKED" for d in decisions):
+        raise MatchReviewError("Save unlink decisions before reviewing new associations.")
     if len({(d["workout_key"],d["activity_id"]) for d in decisions}) != len(decisions):
         raise MatchReviewError("The review contains a duplicate pair.")
     chosen = [d for d in decisions if d["status"] == "CONFIRMED"]
@@ -251,17 +264,27 @@ def review_pairs(db_path, view, decisions, *, reviewer, reason, failure_hook=Non
         current = _view(conn,view["options"],view["review_id"])
         if current["document_json"] != view["document_json"]:
             raise StaleMatchReviewError("Workouts, activities or match evidence changed. Refresh compliance before reviewing.")
+        if unlinking and not conn.execute(
+            "SELECT 1 FROM schema_migrations WHERE version=18"
+        ).fetchone():
+            raise MatchReviewError("Restart the app to enable activity unlinking.")
         work = {w["key"]:w for w in current["data"]["workouts"]}
         acts = {a["id"]:a for a in current["snapshot"]["activities"]}
         global_claims = {m["activity_id"]:m for m in current["snapshot"]["matches"] if m["status"] == "CONFIRMED"}
         evidence = []
         for d in decisions:
+            if d["status"] == "UNLINKED":
+                match = global_claims.get(d["activity_id"])
+                if match is None or match["workout_key"] != d["workout_key"]:
+                    raise MatchReviewError("The selected confirmed association is no longer available. Refresh compliance.")
+                evidence.append(dict(decision=d,match=match))
+                continue
             w,a = work.get(d["workout_key"]),acts.get(d["activity_id"])
             pair = pair_evidence(w,a,view["options"]["window"],manual=True) if w and a else None
             if pair is None or calendar_day(a["date"]) > _today():
                 raise MatchReviewError("Selected pair must be an active non-rest workout and a dated compatible activity within the displayed matching window.")
             if w["activity_id"] is not None or d["activity_id"] in global_claims:
-                raise MatchReviewError("This activity or workout already has an immutable confirmed match.")
+                raise MatchReviewError("This activity or workout already has a confirmed match. Use Unlink activity to correct it.")
             evidence.append(dict(decision=d,pair=pair,workout=w,activity=a))
         receipt = dict(request=request,evidence=evidence,source_document=json.loads(view["document_json"]))
         conn.execute("INSERT INTO workout_compliance_review(review_id,request_sha256,input_sha256,policy_version,reviewer,reason,review_json) VALUES(?,?,?,?,?,?,?)",
@@ -269,6 +292,30 @@ def review_pairs(db_path, view, decisions, *, reviewer, reason, failure_hook=Non
         if failure_hook:
             failure_hook("after_receipt",conn)
         for item in evidence:
+            if item["decision"]["status"] == "UNLINKED":
+                match = item["match"]
+                note = "Unlinked by explicit match review " + view["review_id"]
+                reviewed_at = conn.execute(
+                    "SELECT created_at_utc FROM workout_compliance_review WHERE review_id=?",
+                    (view["review_id"],),
+                ).fetchone()[0]
+                if match["legacy"]:
+                    conn.execute(
+                        """UPDATE legacy_activity_workout_match
+                        SET status='REJECTED', review_id=?, reviewer=?, reason=?, updated_at_utc=?
+                        WHERE legacy_match_id=? AND status='CONFIRMED'""",
+                        (view["review_id"],reviewer.strip(),note,reviewed_at,match["legacy_match_id"]),
+                    )
+                else:
+                    conn.execute(
+                        """UPDATE activity_workout_match
+                        SET status='REJECTED', reviewer=?, reason=?, updated_at_utc=?
+                        WHERE activity_workout_match_id=? AND status='CONFIRMED'""",
+                        (reviewer.strip(),note,reviewed_at,match["activity_workout_match_id"]),
+                    )
+                if failure_hook:
+                    failure_hook("after_decision",conn)
+                continue
             d,w,pair = item["decision"],item["workout"],item["pair"]
             note = reason.strip() + " · " + _json(dict(review_id=view["review_id"],policy=POLICY_VERSION,pair=pair))
             if w["legacy"]:

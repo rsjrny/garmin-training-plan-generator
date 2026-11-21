@@ -379,18 +379,16 @@ def save_event(db_path: Path | str, season_id: str, draft: EventDraft, *, expect
 
 
 def remove_event(db_path: Path | str, season_id: str, event_id: str, *, expected_version: int) -> None:
+    """Delete editable intent; applied event history lives in revision snapshots."""
     _integer(expected_version, "Expected season version", 1, 2**63 - 1)
     with _connection(db_path, write=True) as conn:
-        season = _get(conn, season_id, expected_version)
+        _get(conn, season_id, expected_version)
         row = conn.execute("SELECT * FROM season_event WHERE event_id=? AND season_id=?", (event_id, season_id)).fetchone()
         if row is None:
             raise SeasonError("Event no longer exists in this season.")
         if row["status"] == "completed":
             raise SeasonError("Completed event history cannot be removed.")
-        if season.plan_id:
-            conn.execute("UPDATE season_event SET status='cancelled',updated_at_utc=? WHERE event_id=?", (_stamp(), event_id))
-        else:
-            conn.execute("DELETE FROM season_event WHERE event_id=?", (event_id,))
+        conn.execute("DELETE FROM season_event WHERE event_id=?", (event_id,))
         _touch(conn, season_id)
 
 

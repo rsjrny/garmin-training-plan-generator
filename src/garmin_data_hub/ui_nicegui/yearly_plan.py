@@ -122,7 +122,7 @@ def render_yearly_plan(db_path: Path, unit_system: str, *, season_id: str = "", 
             elif not selected["revision_id"]:
                 ui.label("Settings saved · no active training schedule. Finish setup and apply an initial yearly plan to see its phases.").classes("text-sm")
             else:
-                ui.label("Phases follow the applied schedule. Carried workouts retain their original phase and event context. Event intent markers show changes awaiting application.").classes("text-sm text-slate-600")
+                ui.label("Phases follow the applied schedule. Carried workouts retain their original phase and event context. Cancelled and removed events are hidden from calendar markers; accept the proposal to update future workouts.").classes("text-sm text-slate-600")
             goal = selected.get("baseline_goal")
             if isinstance(goal, dict) and goal.get("schema_version") == "baseline-distance-goal.v1":
                 from garmin_data_hub.services.season_baseline import goal_label
@@ -178,8 +178,6 @@ def render_yearly_plan(db_path: Path, unit_system: str, *, season_id: str = "", 
                             ui.label("Calendar marker only. Follow the planned workout and fit the event into that session. No preparation, taper or recovery is added.").classes("break-words")
                         if e.get("preserved"):
                             ui.label("Preserved event from its original applied schedule.")
-                        if e.get("intent_status") == "cancelled":
-                            ui.label("Cancelled in current event intent; the accepted calendar marker remains until the update is applied." if e.get("marker_only") else "Cancelled in current event intent; the applied event session is still retained.")
                     else:
                         return
                     ui.link("Open Plan", yearly_url("/plan",selected["season_id"]))

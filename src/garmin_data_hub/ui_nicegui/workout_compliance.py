@@ -59,7 +59,7 @@ async def render_compliance(db_path, *, season_id="", start_date="", end_date=""
         with dialogs, ui.dialog() as dialog, ui.card().classes("w-full max-w-3xl max-h-[90vh] overflow-y-auto min-w-0"):
             ui.label("Review activity matches").classes("text-xl font-semibold")
             ui.label(f'Reviewed view: {frozen["options"]["start"]} to {frozen["options"]["end"]} · matching window ±{frozen["options"]["window"]} days').classes("text-sm break-words")
-            ui.label("Confirm saves a permanent association. Confirming a pair also rejects competing stored pending matches. A rejected suggestion stays unconfirmed.").classes("text-sm break-words")
+            ui.label("Confirm associates the activity with the planned session and rejects competing stored pending matches. You can correct an association with Unlink activity.").classes("text-sm break-words")
             selections = []
             for key,aid in pairs[:200]:
                 w,a = work[key],activities[aid]
@@ -103,6 +103,40 @@ async def render_compliance(db_path, *, season_id="", start_date="", end_date=""
                 save_button = ui.button("Save match decisions",on_click=save)
         dialog.open()
 
+    def unlink_dialog(frozen, match):
+        owner = next((w for w in frozen["snapshot"]["workouts"] if w["key"] == match["workout_key"]), None)
+        activity = next((a for a in frozen["snapshot"]["activities"] if a["id"] == match["activity_id"]), None)
+        with dialogs, ui.dialog() as dialog, ui.card().classes("w-full max-w-xl min-w-0"):
+            ui.label("Unlink activity").classes("text-xl font-semibold")
+            if owner:
+                ui.label(f'{owner["date"]} · {owner["title"]}').classes("break-words")
+            if activity:
+                ui.label(f'{activity["date"] or "Date unavailable"} · {activity["name"]} · {_time(activity["duration_s"])}').classes("break-words")
+            else:
+                ui.label(f'Activity {match["activity_id"]}').classes("break-words")
+            ui.label("The activity becomes available to associate with another planned session. The correction is saved in match history.").classes("text-sm break-words")
+            reason = ui.input("Unlink reason", value="Correcting an activity linked to the wrong workout.").classes("w-full")
+            message = ui.label("").classes("text-red-800 break-words").props('role="alert"')
+
+            async def save_unlink():
+                unlink_button.disable()
+                try:
+                    decision = dict(workout_key=match["workout_key"], activity_id=match["activity_id"], status="UNLINKED")
+                    await run.io_bound(review_pairs, db_path, frozen, [decision], reviewer="LOCAL_USER", reason=reason.value)
+                    dialog.close()
+                    await refresh()
+                    ui.notify("Activity unlinked.", type="positive")
+                except (MatchReviewError, sqlite3.Error, OSError, CorruptRevisionError) as exc:
+                    message.text = str(exc) if isinstance(exc, MatchReviewError) else "The activity could not be unlinked. Refresh compliance and try again."
+                    logger.info("Activity unlink was not saved: %s", type(exc).__name__)
+                finally:
+                    unlink_button.enable()
+
+            with ui.row().classes("w-full justify-end gap-2 flex-wrap"):
+                ui.button("Cancel", on_click=dialog.close).props("flat")
+                unlink_button = ui.button("Confirm unlink", on_click=save_unlink)
+        dialog.open()
+
     def inspect(key):
         frozen = state["view"]
         w = next((w for w in frozen["data"]["workouts"] if w["key"] == key),None)
@@ -117,11 +151,23 @@ async def render_compliance(db_path, *, season_id="", start_date="", end_date=""
             render_heart_rate(w)
             if w["activity_id"] is not None:
                 ui.label(f'Activity {w["activity_id"]} · {w["actual_date"] or "date unavailable"} · {_time(w["actual_duration_s"])} · {_distance(w["actual_distance_m"],units)}').classes("text-sm break-words")
-                ui.label("This confirmed association is retained with its original workout identity.").classes("text-sm break-words")
+                match = next(m for m in frozen["snapshot"]["matches"] if m["status"] == "CONFIRMED" and m["workout_key"] == key)
+                def open_unlink():
+                    dialog.close()
+                    unlink_dialog(frozen, match)
+                ui.button("Unlink activity", on_click=open_unlink).props("outline")
             elif not w["rest"]:
-                claimed = {m["activity_id"] for m in frozen["snapshot"]["matches"] if m["status"] == "CONFIRMED"}
-                possible = [a for a in frozen["snapshot"]["activities"] if a["id"] not in claimed and
-                    pair_evidence(w,a,frozen["options"]["window"],manual=True) is not None and a["date"] <= frozen["options"]["today"]]
+                claimed = {
+                    m["activity_id"]: m for m in frozen["snapshot"]["matches"]
+                    if m["status"] == "CONFIRMED"
+                }
+                compatible_activities = [
+                    a for a in frozen["snapshot"]["activities"]
+                    if pair_evidence(w, a, frozen["options"]["window"], manual=True) is not None
+                    and a["date"] <= frozen["options"]["today"]
+                ]
+                possible = [a for a in compatible_activities if a["id"] not in claimed]
+                already_matched = [a for a in compatible_activities if a["id"] in claimed]
                 ranked = {e["activity_id"]:e for e in frozen["data"]["suggestions"] if e["workout_key"] == key}
                 possible.sort(key=lambda a:(-ranked.get(a["id"],{}).get("score",-1),a["date"],a["id"]))
                 options = {a["id"]:f'{a["date"]} · {a["name"]} · {_time(a["duration_s"])} · {_distance(a["distance_m"],units)}' for a in possible}
@@ -144,8 +190,26 @@ async def render_compliance(db_path, *, season_id="", start_date="", end_date=""
                     with ui.row().classes("w-full gap-2 flex-wrap"):
                         ui.button("Review this match",on_click=lambda:open_review())
                         ui.button("Reject this pair",on_click=lambda:open_review(True)).props("outline")
-                else:
+                elif not already_matched:
                     ui.label("No unclaimed compatible activity in this matching window. Sync Garmin or widen the date window and refresh.").classes("text-sm break-words")
+                if already_matched:
+                    ui.label("Compatible activities already matched").classes("font-medium break-words")
+                    saved_workouts = {item["key"]: item for item in frozen["snapshot"]["workouts"]}
+                    already_matched.sort(key=lambda a: (
+                        abs((date.fromisoformat(a["date"]) - date.fromisoformat(w["date"])).days),
+                        a["date"], a["id"],
+                    ))
+                    for a in already_matched:
+                        owner = saved_workouts.get(claimed[a["id"]]["workout_key"])
+                        with ui.column().classes("w-full gap-1 min-w-0"):
+                            ui.label(f'{a["date"]} · {a["name"]} · {_time(a["duration_s"])} · {_distance(a["distance_m"],units)}').classes("text-sm break-words")
+                            association = f'Associated with {owner["date"]} · {owner["title"]}' if owner else "Associated with another saved workout."
+                            ui.label(association).classes("text-sm break-words")
+                            def open_existing_unlink(match=claimed[a["id"]]):
+                                dialog.close()
+                                unlink_dialog(frozen, match)
+                            ui.button(f'Unlink activity {a["id"]}', on_click=open_existing_unlink).props("outline")
+                    ui.label("Each activity can be associated with one planned session.").classes("text-sm break-words")
             ui.link("Open activities", "/activities")
             ui.button("Close session details",on_click=dialog.close).props("flat")
         dialog.open()
@@ -211,7 +275,7 @@ async def render_compliance(db_path, *, season_id="", start_date="", end_date=""
             ui.table(columns=[dict(name=k,field=k,label=k.replace("_"," ").title(),align="left") for k in weekly[0]] if weekly else [],rows=weekly,row_key="week",pagination=8).classes("w-full min-w-0 overflow-auto")
         with ui.expansion("Reviewed match history").classes("w-full min-w-0"):
             matches = [dict(id=("legacy:" if m["legacy"] else "canonical:")+str(m.get("legacy_match_id",m.get("activity_workout_match_id"))),
-                workout=m["workout_key"],activity=m["activity_id"],status=m["status"],reviewer=m.get("reviewer") or "Unreviewed",reason=(m.get("reason") or "").split(" · {")[0],reviewed=m["updated_at_utc"]) for m in view["snapshot"]["matches"]]
+                workout=m["workout_key"],activity=m["activity_id"],status="UNLINKED" if m.get("unlinked") else m["status"],reviewer=m.get("reviewer") or "Unreviewed",reason=(m.get("unlink_reason") or m.get("reason") or "").split(" · {")[0],reviewed=m["updated_at_utc"]) for m in view["snapshot"]["matches"]]
             ui.table(columns=[dict(name=k,field=k,label=k.title(),align="left") for k in ("activity","status","reviewer","reason","reviewed")],rows=matches,row_key="id",pagination=10).classes("w-full min-w-0 overflow-auto")
         ui.label("80% is an amount-completion tolerance, not an intensity or fitness assessment. Missing values stay unavailable. Streaks describe this date/schedule view. Recorded data can be incomplete until Garmin sync.").classes("text-xs break-words")
 

@@ -464,6 +464,61 @@ WHEN NEW.status='CONFIRMED' AND EXISTS (SELECT 1 FROM legacy_activity_workout_ma
 BEGIN SELECT RAISE(ABORT, 'activity is already confirmed to an older workout'); END;
 
 -- =========================
+--  A4U) REVIEWED ACTIVITY UNLINKING (DATA HUB-OWNED)
+-- =========================
+-- An unlink is a reviewed rejection. The receipt retains the original match.
+DROP TRIGGER IF EXISTS trg_activity_workout_match_confirmed_no_update;
+CREATE TRIGGER trg_activity_workout_match_confirmed_no_update
+BEFORE UPDATE ON activity_workout_match
+WHEN OLD.status='CONFIRMED' AND NOT (
+  NEW.status='REJECTED'
+  AND NEW.activity_workout_match_id IS OLD.activity_workout_match_id
+  AND NEW.revision_id IS OLD.revision_id AND NEW.workout_id IS OLD.workout_id
+  AND NEW.activity_id IS OLD.activity_id AND NEW.source IS OLD.source
+  AND NEW.confidence IS OLD.confidence AND NEW.created_at_utc IS OLD.created_at_utc
+  AND EXISTS (
+    SELECT 1 FROM workout_compliance_review r, json_each(r.review_json, '$.evidence') e
+    WHERE NEW.reason = 'Unlinked by explicit match review ' || r.review_id
+      AND NEW.reviewer = r.reviewer AND NEW.updated_at_utc = r.created_at_utc
+      AND json_extract(e.value, '$.decision.status') = 'UNLINKED'
+      AND json_extract(e.value, '$.decision.activity_id') = OLD.activity_id
+      AND json_extract(e.value, '$.match.activity_workout_match_id') = OLD.activity_workout_match_id
+      AND json_extract(e.value, '$.match.status') = OLD.status
+      AND json_extract(e.value, '$.match.updated_at_utc') IS OLD.updated_at_utc
+      AND json_extract(e.value, '$.match.reason') IS OLD.reason
+      AND json_extract(e.value, '$.match.reviewer') IS OLD.reviewer
+  )
+)
+BEGIN SELECT RAISE(ABORT, 'confirmed activity/workout matches are immutable without an unlink review'); END;
+
+DROP TRIGGER IF EXISTS trg_legacy_match_update;
+CREATE TRIGGER trg_legacy_match_update
+BEFORE UPDATE ON legacy_activity_workout_match
+WHEN NEW.legacy_match_id IS NOT OLD.legacy_match_id
+  OR NEW.planned_workout_id IS NOT OLD.planned_workout_id
+  OR NEW.workout_sha256 IS NOT OLD.workout_sha256
+  OR NEW.workout_snapshot_json IS NOT OLD.workout_snapshot_json
+  OR NEW.activity_id IS NOT OLD.activity_id
+  OR NEW.created_at_utc IS NOT OLD.created_at_utc
+  OR (OLD.status='CONFIRMED' AND NOT (
+    NEW.status='REJECTED' AND NEW.reviewed_sport IS OLD.reviewed_sport
+    AND EXISTS (
+      SELECT 1 FROM workout_compliance_review r, json_each(r.review_json, '$.evidence') e
+      WHERE NEW.review_id = r.review_id
+        AND NEW.reason = 'Unlinked by explicit match review ' || r.review_id
+        AND NEW.reviewer = r.reviewer AND NEW.updated_at_utc = r.created_at_utc
+        AND json_extract(e.value, '$.decision.status') = 'UNLINKED'
+        AND json_extract(e.value, '$.decision.activity_id') = OLD.activity_id
+        AND json_extract(e.value, '$.match.legacy_match_id') = OLD.legacy_match_id
+        AND json_extract(e.value, '$.match.status') = OLD.status
+        AND json_extract(e.value, '$.match.updated_at_utc') IS OLD.updated_at_utc
+        AND json_extract(e.value, '$.match.reason') IS OLD.reason
+        AND json_extract(e.value, '$.match.reviewer') IS OLD.reviewer
+    )
+  ))
+BEGIN SELECT RAISE(ABORT, 'confirmed legacy matches and original identities are immutable without an unlink review'); END;
+
+-- =========================
 --  A5) EDITABLE SEASON PLANNING INTENT (DATA HUB-OWNED)
 -- =========================
 CREATE TABLE IF NOT EXISTS season_plan (

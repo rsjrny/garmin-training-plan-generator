@@ -64,7 +64,7 @@ def test_yearly_timeline_details_refresh_navigation_and_responsive(tmp_path, mon
             intent.save_event(db, s.season_id, replace(e.draft, event_date="2027-06-06"),
                               event_id=e.event_id, expected_version=s.input_version)
             page.get_by_role("button", name="A · Spring half · 2027-06-06 · Event intent · not applied", exact=True).wait_for(timeout=12000)
-            expect(page.get_by_role("button", name="A · Spring half · 2027-05-16 · Applied schedule", exact=True)).to_be_visible()
+            expect(page.get_by_role("button", name="A · Spring half · 2027-05-16 · Applied schedule", exact=True)).to_have_count(0)
             page.get_by_text("Phase and event table", exact=True).click()
             page.locator(".d1-table").get_by_role("button", name="Base", exact=True).first.click()
             dialog.get_by_text("Base", exact=True).wait_for()

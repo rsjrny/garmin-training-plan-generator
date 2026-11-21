@@ -31,6 +31,14 @@ the targeted activity/provenance rows. Incremental refresh can perform a bounded
 top-off for rows still identified as stale; it is not an unconditional global
 rebuild. See [Validated Data and Sync Architecture](validated-architecture.md).
 
+Settled historical archives with no usable trackpoints have a separate
+summary-only refresh lane. Their metrics can be recalculated from the upstream
+`activity` row when thresholds change, even when a sync imports no new activities.
+Trackpoint-dependent fields remain `NULL`, and rejected archives, raw trackpoints,
+and reconciliation decisions are not changed. Pending reconciliation and
+integrity/parser failures remain excluded. This prevents settled empty archives
+from remaining permanently flagged as needing derived metrics.
+
 Relevant code:
 
 - `src/garmin_data_hub/analytics/post_sync_refresh.py`

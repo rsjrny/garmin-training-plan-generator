@@ -131,9 +131,22 @@ def prepare_yearly_timeline(snapshot, year, selection_id=None, *, today=None):
             preserved=block["preserved"], sources=block.get("sources", ()), cycles=block.get("cycles", ()),
             weekly=details, **_totals(block["workouts"])))
     applied = selected["applied_events"]
-    events = [dict(e, intent_status=next((i["status"] for i in selected["intent_events"] if i["id"] == e["id"]), None)) for e in applied]
+    event_fields = ("id", "name", "date", "priority", "distance_m")
+    intent_by_id = {e["id"]: e for e in selected["intent_events"]}
+    events = []
+    for e in applied:
+        current = intent_by_id.get(e["id"])
+        if current and (current["status"] not in {"planned", "completed"}
+                        or any(current[k] != e.get(k) for k in event_fields)):
+            continue
+        # Calendar markers follow current event edits and removals immediately.
+        # Workout phase blocks above retain their original applied context.
+        if (selected["season_id"] and e.get("season_id") == selected["season_id"]
+                and current is None):
+            continue
+        events.append(dict(e, intent_status=current["status"] if current else None))
     for e in selected["intent_events"]:
-        same = any(all(e[k] == a.get(k) for k in ("id", "name", "date", "priority", "distance_m")) for a in applied)
+        same = any(all(e[k] == a.get(k) for k in event_fields) for a in applied)
         if e["status"] in {"planned", "completed"} and not same:
             events.append(dict(e, source="Event intent · not applied", preserved=False))
     for e in sorted(events, key=lambda e: (e["date"], e["source"], e["id"])):

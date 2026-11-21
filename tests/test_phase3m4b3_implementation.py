@@ -223,6 +223,28 @@ def test_unchanged_terminal_fingerprint_does_not_reparse(
     assert first["resolved_no_records"] == 1
     assert second["attempted_archives"] == 0
     assert second["unchanged_terminal"] == 1
+    assert first["summary_only_activity_ids"] == second["summary_only_activity_ids"] == [ACTIVITY_ID]
+
+
+def test_mismatched_archive_allows_only_summary_metrics(tmp_path):
+    db_path = tmp_path / "garmin.db"
+    _database(db_path)
+    archive = _archive(tmp_path / "fit", _gpx().replace("2036-02-03", "2030-02-03"))
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("ALTER TABLE activity ADD COLUMN max_hr REAL")
+        first = reconciliation.reconcile_historical_archives(conn, archive.parent, archive_paths=[archive])
+        ledger_before = conn.execute("SELECT * FROM archive_reconciliation").fetchall()
+        second = reconciliation.reconcile_historical_archives(conn, archive.parent, archive_paths=[archive])
+        refresh = post_sync_refresh.refresh_post_sync_tables(conn, activity_ids=[],
+            excluded_activity_ids=second["excluded_activity_ids"],
+            summary_only_activity_ids=second["summary_only_activity_ids"])
+        assert refresh["errors"] == 0
+        assert refresh["rows_upserted"] == 1
+        assert conn.execute("SELECT COUNT(*) FROM activity_trackpoints").fetchone()[0] == 0
+        assert conn.execute("SELECT * FROM archive_reconciliation").fetchall() == ledger_before
+        assert queries.list_activities_needing_metrics(conn) == []
+    assert first["status_counts"] == {"mismatch": 1}
+    assert first["summary_only_activity_ids"] == second["summary_only_activity_ids"] == [ACTIVITY_ID]
 
 
 def test_schema_migration_never_invokes_archive_parser(
@@ -290,6 +312,27 @@ def test_default_sync_refresh_is_targeted_not_global(
     assert cli_backup_ingest.run_sync(db_path) == 0
     assert captured["activity_ids"] == [ACTIVITY_ID]
     assert captured["start_ts_iso"] is None
+
+
+def test_sync_passes_settled_archive_summary_targets(monkeypatch, tmp_path):
+    db_path = tmp_path / "garmin.db"
+    captured = {}
+    monkeypatch.setattr(cli_backup_ingest, "ensure_app_dirs", lambda: None)
+    monkeypatch.setattr(cli_backup_ingest, "_find_givemydata_cmd", lambda: ["synthetic-upstream"])
+    monkeypatch.setattr(cli_backup_ingest.subprocess, "run",
+        lambda command, **kwargs: subprocess.CompletedProcess(command, 0))
+    monkeypatch.setattr(cli_backup_ingest, "ingest_trackpoints_from_archives",
+        lambda *a, **k: {"errors": 0, "updated_activity_ids": [], "target_activity_ids": []})
+    monkeypatch.setattr(cli_backup_ingest, "reconcile_historical_archives",
+        lambda *a, **k: {"errors": 0, "excluded_activity_ids": [ACTIVITY_ID],
+                        "summary_only_activity_ids": [ACTIVITY_ID]})
+    def refresh(conn, **kwargs):
+        captured.update(kwargs)
+        return {"errors": 0}
+    monkeypatch.setattr(post_sync_refresh, "refresh_post_sync_tables", refresh)
+    assert cli_backup_ingest.run_sync(db_path) == 0
+    assert captured["excluded_activity_ids"] == [ACTIVITY_ID]
+    assert captured["summary_only_activity_ids"] == [ACTIVITY_ID]
 
 
 def test_normal_sync_requires_explicit_reconciliation_baseline(

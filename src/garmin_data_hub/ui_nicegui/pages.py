@@ -1963,7 +1963,7 @@ def register_core_pages(db_path: Path, *, sandboxed: bool) -> None:
             distance_options = dict(BASELINE_DISTANCE_OPTIONS)
             if selected_distance not in distance_options:
                 distance_options[selected_distance] = (
-                    f"{selected_distance} (Codex only)"
+                    f"{selected_distance} (requires a supported baseline distance)"
                 )
 
             with ui.expansion("Single-event planning", value=True).classes("gdh-card w-full") as single_event_panel:
@@ -2034,7 +2034,7 @@ def register_core_pages(db_path: Path, *, sandboxed: bool) -> None:
                     ).props("outlined")
 
                 ui.label(
-                    "Offline generation never uses Codex. It applies the same "
+                    "Offline generation applies the same "
                     "local training-policy checks before replacing the selected "
                     "plan date range."
                 ).classes("text-sm text-grey-7")
@@ -2065,7 +2065,7 @@ def register_core_pages(db_path: Path, *, sandboxed: bool) -> None:
                         "Generate baseline + workbook", icon="table_view"
                     ).props("outline")
                     open_codex_button = ui.button(
-                        "Open Codex Coach",
+                        "Open Python Coach",
                         icon="auto_awesome",
                         on_click=lambda: ui.navigate.to("/coach"),
                     ).props("outline")
@@ -3765,7 +3765,7 @@ def register_core_pages(db_path: Path, *, sandboxed: bool) -> None:
                 ).props("inline")
                 ui.label(
                     "This changes presentation only. Garmin records, JSON exports, "
-                    "database fields, and Codex plan validation retain their canonical units."
+                    "database fields, and plan validation retain their canonical units."
                 ).classes("text-sm text-grey-7")
 
             with ui.card().classes("gdh-card w-full"):
@@ -3906,7 +3906,7 @@ def register_core_pages(db_path: Path, *, sandboxed: bool) -> None:
                         "store for Garmin-derived activity records, saved "
                         "preferences, and accepted plans. Network-backed features "
                         "run only when you initiate them—for example Garmin sync, "
-                        "optional Codex setup, sign-in, or generation, viewing "
+                        "local Python plan generation, viewing "
                         "online map tiles, and external links. On Windows, optional "
                         "saved Garmin credentials use Windows Credential Manager; "
                         "browser-session data and logs are separate local files."

@@ -306,16 +306,16 @@ def test_multi_failure_is_aggregated_ordered_blocking_and_ui_safe():
     )))
     assert all(item.blocking and item.severity == "error" for item in findings)
     summary = workspace._rejection_summary(findings)
-    assert summary.startswith(f"Codex proposal rejected: {len(findings)} validation findings")
+    assert summary.startswith(f"Python proposal rejected: {len(findings)} validation findings")
     assert "Warmup" not in json.dumps([item.to_safe_dict() for item in findings])
 
 
-def test_retry_uses_same_context_safe_findings_and_stops_after_success(monkeypatch):
+def test_python_rejection_reports_safe_findings_without_retry(monkeypatch):
     packet = {"request_id": "a" * 64, "active_plan_sha256": "b" * 64}
     calls = []
 
     def generate(received, **kwargs):
-        calls.append((received, kwargs["prompt"]))
+        calls.append(received)
         return SimpleNamespace(response_json=f'{{"attempt": {len(calls)}}}')
 
     def review(response):
@@ -327,21 +327,19 @@ def test_retry_uses_same_context_safe_findings_and_stops_after_success(monkeypat
             ),))
         return SimpleNamespace(can_apply=True)
 
-    monkeypatch.setattr(workspace, "generate_plan_with_codex", generate)
+    monkeypatch.setattr(workspace, "generate_plan_with_python", generate)
     job = workspace.GenerationJob()
-    job.start(packet, prompt="original prompt", reviewer=review)
+    job.start(packet, reviewer=review)
     snapshot = _wait(job)
 
-    assert snapshot.state == "completed"
-    assert len(calls) == 2
-    assert calls[0][0] is packet and calls[1][0] is packet
-    assert calls[1][0]["request_id"] == packet["request_id"]
-    assert calls[1][0]["active_plan_sha256"] == packet["active_plan_sha256"]
-    assert "text_length" in calls[1][1]
-    assert "actual_value" not in calls[1][1]
+    assert snapshot.state == "rejected"
+    assert len(calls) == 1
+    assert calls[0] is packet
+    assert "text_length" in snapshot.error
+    assert snapshot.response_json is None
 
 
-def test_second_rejection_has_no_third_attempt_and_database_is_unchanged(
+def test_python_rejection_has_no_retry_and_database_is_unchanged(
     monkeypatch, tmp_path
 ):
     db_path = tmp_path / "safety.db"
@@ -368,7 +366,7 @@ def test_second_rejection_has_no_third_attempt_and_database_is_unchanged(
     calls = []
 
     def generate(*args, **kwargs):
-        calls.append(kwargs["prompt"])
+        calls.append(args[0])
         return SimpleNamespace(response_json='{"private_note": "must not be retained"}')
 
     finding = ValidationFinding(
@@ -376,17 +374,16 @@ def test_second_rejection_has_no_third_attempt_and_database_is_unchanged(
         path="$.nutrition_targets", expected="one item per plan date",
         actual_type="array", actual_value=0,
     )
-    monkeypatch.setattr(workspace, "generate_plan_with_codex", generate)
+    monkeypatch.setattr(workspace, "generate_plan_with_python", generate)
     job = workspace.GenerationJob()
     job.start(
         {"request_id": "a" * 64, "active_plan_sha256": "b" * 64},
-        prompt="original prompt",
         reviewer=lambda response: (_ for _ in ()).throw(PlanValidationError((finding,))),
     )
     snapshot = _wait(job)
 
     assert snapshot.state == "rejected"
-    assert len(calls) == 2
+    assert len(calls) == 1
     assert snapshot.response_json is None
     assert "private_note" not in (snapshot.error or "")
     assert db_path.read_bytes() == before

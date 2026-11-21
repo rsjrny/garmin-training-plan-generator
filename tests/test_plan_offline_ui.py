@@ -91,7 +91,7 @@ def test_baseline_page_requires_confirmation_and_refreshes_saved_schedule(
             assert not download.visible
         destinations = []
         monkeypatch.setattr(user.navigate, "to", destinations.append)
-        user.find("Open Codex Coach").click()
+        user.find("Open Python Coach").click()
         assert destinations == ["/coach"]
 
     run_ui(db, scenario)

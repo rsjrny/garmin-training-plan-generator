@@ -896,6 +896,7 @@ def run_sync(
 
         updated_activity_ids: set[int] = set()
         historical_excluded_ids: set[int] = set()
+        historical_summary_only_ids: set[int] = set()
         historical_warnings = 0
         if not derived_metrics_only:
             post_sync_archives = _snapshot_fit_archives(
@@ -957,6 +958,10 @@ def run_sync(
                 int(activity_id)
                 for activity_id in backlog_summary.get("excluded_activity_ids", [])
             )
+            historical_summary_only_ids.update(
+                int(activity_id)
+                for activity_id in backlog_summary.get("summary_only_activity_ids", [])
+            )
             trackpoint_errors = int(changed_summary.get("errors", 0) or 0) + int(
                 backlog_summary.get("errors", 0) or 0
             )
@@ -997,6 +1002,7 @@ def run_sync(
             activity_ids=refresh_ids,
             start_ts_iso=start_ts_iso,
             excluded_activity_ids=sorted(historical_excluded_ids),
+            summary_only_activity_ids=sorted(historical_summary_only_ids),
         )
         if refresh_summary.get("errors", 0) > 0:
             raise RuntimeError("derived-table refresh encountered errors")

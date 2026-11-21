@@ -257,7 +257,7 @@ def test_linked_event_removal_and_archive_do_not_release_ownership(tmp_path):
     season, _ = linked(db)
     event = s.save_event(db, season.season_id, s.EventDraft("Half", "2026-05-01"), expected_version=2)
     s.remove_event(db, season.season_id, event.event_id, expected_version=3)
-    assert s.list_events(db, season.season_id)[0].draft.status == "cancelled"
+    assert s.list_events(db, season.season_id) == ()
     s.set_archived(db, season.season_id, expected_version=4, archived=True)
     conn = connect_sqlite(db)
     with pytest.raises(s.SeasonOwnershipError):
@@ -265,6 +265,24 @@ def test_linked_event_removal_and_archive_do_not_release_ownership(tmp_path):
     insert_planned_workout(conn, "2027-02-01", "Outside", "", None, 1800, None)
     assert conn.execute("SELECT COUNT(*) FROM planned_workout WHERE scheduled_date='2027-02-01'").fetchone()[0] == 1
     conn.close()
+
+
+@pytest.mark.parametrize("status", ["planned", "cancelled", "skipped"])
+def test_remove_deletes_linked_event_without_changing_workouts(tmp_path, status):
+    db = _database(tmp_path)
+    season, _ = linked(db)
+    event = s.save_event(db, season.season_id, s.EventDraft("Half", "2026-05-01", status=status),
+                         expected_version=season.input_version)
+    current = s.get_season(db, season.season_id)
+    before = snapshot(db)
+    with pytest.raises(s.StaleSeasonError):
+        s.remove_event(db, season.season_id, event.event_id, expected_version=season.input_version)
+    assert snapshot(db) == before
+    active_hash = get_active_plan_sha256(db)
+    s.remove_event(db, season.season_id, event.event_id, expected_version=current.input_version)
+    assert s.list_events(db, season.season_id) == ()
+    assert s.get_season(db, season.season_id).input_version == current.input_version + 1
+    assert get_active_plan_sha256(db) == active_hash
 
 
 def test_unlinked_intent_does_not_block_single_event_plan(tmp_path):

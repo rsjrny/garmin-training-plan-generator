@@ -235,6 +235,63 @@ def test_refresh_post_sync_tables_tops_off_remaining_missing_rows(db_conn):
     assert diagnostics["missing_metrics_count"] == 0
 
 
+def test_summary_only_refresh_does_not_read_trackpoints(db_conn, monkeypatch):
+    _insert_activity(db_conn, 23, training_stress_score=None)
+    _insert_trackpoints(db_conn, 23)
+    monkeypatch.setattr(queries, "_refresh_trackpoint_derived_metrics",
+                        lambda *a, **k: pytest.fail("Summary refresh read trackpoint metrics"))
+    summary = queries.refresh_persisted_activity_metrics(
+        db_conn, activity_ids=[23], lthr=150, summary_only=True,
+    )
+    assert summary["errors"] == 0
+    assert summary["rows_upserted"] == 1
+    assert summary["zones_updated"] == 0
+    row = db_conn.execute("SELECT moving_time_s, trimp, tss, zone_1_s, zone_2_s, aerobic_decoupling_pct FROM activity_metrics WHERE activity_id=23").fetchone()
+    assert row[0] == 3300
+    assert row[1] > 0 and row[2] > 0
+    assert tuple(row[3:]) == (None, None, None)
+
+
+@pytest.mark.parametrize("start_ts", [None, "2026-01-01T00:00:00Z"])
+def test_settled_empty_archive_metrics_refresh_even_without_new_activities(db_conn, monkeypatch, start_ts):
+    from garmin_data_hub.analytics import post_sync_refresh
+    monkeypatch.setattr(post_sync_refresh, "update_athlete_profile", lambda *a, **k: None)
+    _insert_activity(db_conn, 24, training_stress_score=None)
+    db_conn.execute("UPDATE athlete_profile SET lthr_override=163, resting_hr=56 WHERE profile_id=1")
+    db_conn.commit()
+    queries.refresh_persisted_activity_metrics(db_conn, activity_ids=[24], lthr=163)
+    old_trimp = db_conn.execute("SELECT trimp FROM activity_metrics WHERE activity_id=24").fetchone()[0]
+    db_conn.execute("UPDATE athlete_profile SET resting_hr=55 WHERE profile_id=1")
+    db_conn.commit()
+    assert queries.list_activities_needing_metrics(db_conn) == [24]
+    summary = refresh_post_sync_tables(db_conn, activity_ids=[], start_ts_iso=start_ts,
+        excluded_activity_ids=[24], summary_only_activity_ids=[24])
+    assert summary["errors"] == 0
+    assert summary["rows_upserted"] == 1
+    assert summary["zones_updated"] == 0
+    assert queries.list_activities_needing_metrics(db_conn) == []
+    row = db_conn.execute("SELECT threshold_resting_hr_bpm,trimp,zone_1_s,zone_2_s,zone_3_s,zone_4_s,zone_5_s FROM activity_metrics WHERE activity_id=24").fetchone()
+    assert row[0] == 55 and row[1] != old_trimp
+    assert tuple(row[2:]) == (None,) * 5
+    assert db_conn.execute("SELECT COUNT(*) FROM activity_trackpoints").fetchone()[0] == 0
+    repeated = refresh_post_sync_tables(db_conn, activity_ids=[],
+        excluded_activity_ids=[24], summary_only_activity_ids=[24])
+    assert repeated["rows_upserted"] == 0
+
+
+def test_summary_pass_keeps_unsettled_and_populated_activities_excluded(db_conn, monkeypatch):
+    from garmin_data_hub.analytics import post_sync_refresh
+    monkeypatch.setattr(post_sync_refresh, "update_athlete_profile", lambda *a, **k: None)
+    for activity_id in (25, 26, 27):
+        _insert_activity(db_conn, activity_id)
+    _insert_trackpoints(db_conn, 26)
+    # 25 is pending, 26 has a stored series, and 27 is not an excluded archive.
+    summary = refresh_post_sync_tables(db_conn, activity_ids=[],
+        excluded_activity_ids=[25, 26], summary_only_activity_ids=[26, 27])
+    assert summary["target_activities"] == 0
+    assert db_conn.execute("SELECT COUNT(*) FROM activity_metrics").fetchone()[0] == 0
+
+
 def test_refresh_persisted_activity_metrics_populates_scalar_fields(db_conn):
     _insert_activity(
         db_conn,

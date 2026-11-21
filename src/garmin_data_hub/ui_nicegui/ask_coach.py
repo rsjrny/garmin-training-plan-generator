@@ -26,7 +26,7 @@ def register_ask_coach_page(db_path: Path, *, sandboxed: bool) -> None:
         with ui.column().classes("gdh-page").style("max-width: 1050px"):
             with ui.row().classes("w-full items-center justify-between"):
                 ui.label("Ask Coach").classes("text-2xl font-semibold")
-                ui.link("Codex Coach", "/coach")
+                ui.link("Single-event Coach", "/coach")
             with ui.row().classes("w-full items-center justify-between"):
                 recovery = ui.switch("Share sleep & recovery summaries", value=False)
                 clear = ui.button(icon="delete_sweep").props('flat round aria-label="Clear conversation"').tooltip("Clear conversation")
@@ -104,7 +104,7 @@ def register_ask_coach_page(db_path: Path, *, sandboxed: bool) -> None:
                 except CodexPlanGenerationError as exc:
                     status.set_text(str(exc))
                 except Exception:
-                    status.set_text("Could not answer. Check Codex Coach sign-in and your database, then retry.")
+                    status.set_text("Could not answer. Check the optional Codex CLI sign-in and your database, then retry.")
                 finally:
                     busy = False
                     for control in (send, clear, recovery, lookups, question):

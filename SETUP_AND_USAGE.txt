@@ -62,7 +62,7 @@ GUI Pages (Current)
 - Activities
 - Build Plan
 - Charts
-- Codex Coach
+- Single-event Coach
 - Compliance
 - Help & About
 
@@ -84,37 +84,21 @@ Codex, a Codex login, or an internet connection.
    replaced; schedule rows outside that range remain intact.
 5. After a successful export, choose Download last workbook to open or copy it.
 
-The same local training-policy checks used for Codex plans run before the
+The same local training-policy checks used for adaptive plans run before the
 baseline is saved. A policy failure, workbook-preparation failure, or failed
 database transaction leaves the active plan unchanged.
 
-Codex Coach Setup (Optional)
-----------------------------
-Node.js, npm, and Codex are needed only for AI plan generation on Codex Coach.
-The rest of Garmin Data Hub continues to work when they are not installed.
+Python Training Updates
+-----------------------
+Open Single-event Coach and choose Analyze runs & generate proposal. Review the
+changes and acknowledge the replacement range before applying. This uses local
+Python rules and needs no AI, Node.js, npm, Codex login, or network connection.
+The rule uses four complete weeks of running duration and keeps race/taper dates.
+Written preferences are saved for review but are not interpreted automatically.
+See README.md for the volume rules and insufficient-history behavior.
 
-1. Open Codex Coach. The page checks node, npm, codex, and the saved Codex login.
-2. If tools are missing, choose Install missing tools and review the consent
-   dialog. Nothing is downloaded until the consent checkbox is selected.
-3. Working installations are retained. If needed, the app installs Node.js LTS
-   (including npm) with Windows Package Manager and Codex with npm.
-4. Choose Sign in to Codex. Complete the official Codex login in the separate
-   terminal/browser, return to Garmin Data Hub, and choose Check again.
-
-Garmin Data Hub does not collect or store the Codex account password or browser
-MFA response. Codex manages its own saved login; this is separate from the
-Garmin Connect credential stored in Windows Credential Manager.
-
-Manual setup or recovery:
-  winget install --id OpenJS.NodeJS.LTS --exact --source winget
-  npm install --global @openai/codex
-  codex login
-  codex login status
-
-Official help:
-- https://learn.chatgpt.com/docs/codex/cli
-- https://learn.chatgpt.com/docs/auth
-- https://nodejs.org/en/download
+Ask Coach remains an optional AI chat using a separately installed and signed-in
+Codex CLI. It does not update the plan.
 
 CLI Reference
 -------------
@@ -169,15 +153,10 @@ Sync/login issues:
 - For direct CLI use, run with --visible when interactive login is needed.
 - Verify internet connectivity.
 
-Codex Coach setup or login issues:
-- Choose Check again to verify each command and the saved login.
-- Review the status shown for node, npm, codex, and Codex account separately.
-- If WinGet is unavailable, install Node.js LTS from the Node.js download link,
-  restart Garmin Data Hub, and choose Check again.
-- If npm is blocked by a proxy or administrator, use the official Codex install
-  guide or ask the administrator to allow @openai/codex.
-- Complete codex login in the separate terminal/browser. Garmin Data Hub never
-  asks for the Codex password or MFA response.
+Python plan update issues:
+- Resolve event settings and policy errors shown on Single-event Coach.
+- Sync Garmin history before requesting volume-based adjustments.
+- Generate a fresh proposal if the calendar changed after review.
 
 No new trackpoints after sync:
 - Rerun sync and check the sync log for garmin-givemydata errors.
@@ -203,19 +182,15 @@ Security Notes
   debug.log creation. Credentials are not stored in the repository.
 - Do not store session cookies or passwords in tracked files.
 - Local data remains on your machine unless you export it.
-- Prerequisite detection runs version and login-status checks but does not
-  invoke installers. Downloads occur only after explicit consent, and working
-  Node.js, npm, and Codex commands are not replaced.
-- Codex account authentication is handled by the official Codex CLI. Garmin
-  Data Hub does not read or save the CLI authentication file.
+- Python training updates run locally without a model or external process.
+- Optional Ask Coach chat uses the official Codex CLI and its separate login.
 
 System Requirements
 -------------------
 - Windows 10 or later
 - Internet connection for Garmin sync
 - Modern browser (Chrome recommended)
-- Optional for Codex Coach: Node.js LTS/npm and Codex CLI. The Coach page can
-  install missing tools with consent when Windows Package Manager is available.
+- Optional for Ask Coach chat: a separately installed, signed-in Codex CLI.
 
 Versioning and Build
 --------------------

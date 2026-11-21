@@ -256,6 +256,7 @@ def _summary() -> dict[str, object]:
         "errors": 0,
         "updated_activity_ids": [],
         "excluded_activity_ids": [],
+        "summary_only_activity_ids": [],
         "status_counts": {},
         "baseline_complete": False,
         "candidate_state_sha256": "",
@@ -311,10 +312,18 @@ def _account_candidate(
         summary["unresolved_archives"] = int(summary["unresolved_archives"]) + 1
 
 
-def _exclude_activity(summary: dict[str, object], activity_id: int) -> None:
+def _exclude_activity(
+    summary: dict[str, object], activity_id: int, *, summary_only: bool = False
+) -> None:
     excluded = summary["excluded_activity_ids"]
     if isinstance(excluded, list) and activity_id not in excluded:
         excluded.append(activity_id)
+    # A settled archive decision still permits rebuilding metrics from the
+    # independent Garmin activity summary. Never consume the rejected archive.
+    if summary_only:
+        summary_ids = summary["summary_only_activity_ids"]
+        if isinstance(summary_ids, list) and activity_id not in summary_ids:
+            summary_ids.append(activity_id)
 
 
 def reconciliation_baseline_is_complete(summary: dict[str, object]) -> bool:
@@ -338,6 +347,7 @@ def _finalize_summary(summary: dict[str, object]) -> dict[str, object]:
         summary["excluded_activity_ids"] = sorted(
             {int(activity_id) for activity_id in excluded}
         )
+    summary["summary_only_activity_ids"] = sorted(set(summary["summary_only_activity_ids"]))
     summary["baseline_complete"] = reconciliation_baseline_is_complete(summary)
     return summary
 
@@ -550,7 +560,7 @@ def reconcile_historical_archives(
                         summary["baseline_warnings"]
                     ) + 1
                 if str(existing[0]) != "ingested":
-                    _exclude_activity(summary, activity_id)
+                    _exclude_activity(summary, activity_id, summary_only=current_point_count == 0)
                 _account_candidate(summary, terminal=True)
                 continue
             if current_point_count > 0:
@@ -725,7 +735,7 @@ def reconcile_historical_archives(
                     summary["resolved_no_records"]
                 ) + 1
                 _increment_status(summary, ledger_status)
-                _exclude_activity(summary, activity_id)
+                _exclude_activity(summary, activity_id, summary_only=True)
                 _account_candidate(summary, terminal=True)
                 continue
 
@@ -766,7 +776,7 @@ def reconcile_historical_archives(
                     summary["baseline_warnings"]
                 ) + 1
                 _account_candidate(summary, terminal=True)
-            _exclude_activity(summary, activity_id)
+            _exclude_activity(summary, activity_id, summary_only=status in TERMINAL_STATUSES)
             _increment_status(summary, status)
 
     return _finalize_summary(summary)

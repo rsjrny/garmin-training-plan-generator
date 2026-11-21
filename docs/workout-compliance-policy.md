@@ -37,6 +37,14 @@ from regeneration. Existing stored candidates remain visible and reviewable.
 Reject suppresses the exact pair; rejected legacy pairs are tied to the exact old
 row snapshot, so a different future prescription is not silently rejected.
 
+Use **Unlink activity** to correct a confirmed association. Confirming the unlink
+releases the activity and records the original match and correction reason in an
+immutable review receipt. The old pair is marked unlinked in history and excluded
+from completion. It can be reconsidered through an explicit match review. The
+activity can also be associated with a different workout, including across the
+canonical and older-workout stores. Unlinking accepts an existing confirmed
+identity even when its activity dates or measurements have become unavailable.
+
 Freeze date/window/scope, active revision pointers, originals, source activity
 measures, existing match decisions and completion state. Recheck the full snapshot
 under a write lock before applying. Exact duplicate reviews are idempotent;
@@ -89,6 +97,8 @@ recorded volume, not verified physical rest. No activity source means unavailabl
 ## Persistence and compatibility
 
 Schema v17 adds an empty legacy match store and immutable batch review receipts.
+Schema v18 permits a confirmed match to become rejected only with a matching
+unlink receipt. Migration preserves existing associations and review receipts.
 Canonical matches continue using `activity_workout_match` and original identities.
 Cross-store guards enforce one confirmed activity association. Confirmed legacy
 matches preserve their original saved row and its content snapshot; restart and

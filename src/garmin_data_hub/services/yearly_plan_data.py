@@ -30,7 +30,7 @@ def _events(candidate):
     result = {}
     for item in candidate.goal_snapshot.get("events", ()):
         draft = item["draft"]
-        result[item["event_id"]] = dict(id=item["event_id"], name=draft["name"],
+        result[item["event_id"]] = dict(id=item["event_id"], season_id=item["season_id"], name=draft["name"],
             date=date.fromisoformat(draft["event_date"]).isoformat(), priority=draft["priority"],
             status=draft["status"], distance_m=item["distance_metres"])
     return result

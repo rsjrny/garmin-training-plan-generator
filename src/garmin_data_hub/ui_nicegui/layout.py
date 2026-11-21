@@ -13,7 +13,7 @@ NAVIGATION = (
     ("Recovery", "/recovery", "bedtime"),
     ("Plan", "/plan", "event_note"),
     ("Browse races", "/browse", "travel_explore"),
-    ("Single-event Coach", "/coach", "auto_awesome"),
+    ("Single-event Coach", "/coach", "analytics"),
     ("Ask Coach", "/ask-coach", "chat"),
     ("Compliance", "/compliance", "fact_check"),
     ("Data Query", "/query", "database"),

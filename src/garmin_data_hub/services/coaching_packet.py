@@ -467,12 +467,15 @@ def build_coaching_packet(
     plan_horizon_days: int = DEFAULT_PLAN_HORIZON_DAYS,
     preferences: Mapping[str, Any] | None = None,
     plan_context: Mapping[str, Any] | None = None,
+    include_plan_notes: bool = False,
 ) -> dict[str, Any]:
-    """Build deterministic, privacy-minimized context for Codex generation.
+    """Build deterministic context for local planning or legacy exchange.
 
     The function is read-only and performs no API or network calls. Exact activity
     times, GPS coordinates, names, notes, device information, and raw Garmin data
-    are intentionally excluded. ``as_of`` is the training-history cutoff, while
+    are intentionally excluded by default. ``include_plan_notes`` is reserved
+    for local Python planning and retains exact plan metrics and session notes.
+    ``as_of`` is the training-history cutoff, while
     ``plan_start`` (defaulting to ``as_of``) starts the future replacement window.
     Supplying both makes the same database and options produce the same packet and
     request ID. ``preferences`` and
@@ -540,6 +543,7 @@ def build_coaching_packet(
             active_plan_state,
             window_start=as_of_date,
             window_end=plan_end,
+            include_notes=include_plan_notes,
         )
     finally:
         conn.close()
@@ -860,12 +864,23 @@ def _build_training_history(
     zone_totals_s = [0.0, 0.0, 0.0, 0.0, 0.0]
 
     recent: list[dict[str, Any]] = []
+    # Full-history calendar weeks are independent of the UI's recent-row limit.
+    run_weeks: dict[str, dict[str, Any]] = {}
     for row in rows:
         duration_s = _finite_float(row["elapsed_duration_seconds"]) or 0.0
         distance_m = _finite_float(row["distance_meters"]) or 0.0
         tss = _finite_float(row["tss"])
         sport = _limited_text(row["sport"], 40) or "unknown"
         activity_date = row["activity_date"]
+        if activity_date and _is_run_sport(sport):
+            day = date.fromisoformat(str(activity_date))
+            week = (day - timedelta(days=day.weekday())).isoformat()
+            bucket = run_weeks.setdefault(week, {"week_start": week, "runs": 0,
+                "duration_minutes": 0.0, "distance_km": 0.0, "missing_duration": False})
+            bucket["runs"] += 1
+            bucket["duration_minutes"] += max(0.0, duration_s) / 60
+            bucket["distance_km"] += max(0.0, distance_m) / 1000
+            bucket["missing_duration"] |= duration_s <= 0
 
         total_duration_s += max(0.0, duration_s)
         total_distance_m += max(0.0, distance_m)
@@ -954,6 +969,7 @@ def _build_training_history(
             "sport_breakdown": sport_breakdown,
         },
         "recent_activities": recent,
+        "run_weeks": [run_weeks[key] for key in sorted(run_weeks)],
         "data_quality": {
             "training_history_availability": availability,
             "activities_with_heart_rate": hr_count,
@@ -1100,7 +1116,8 @@ def _build_runner_profile(
 
 
 def _build_current_plan_context(
-    active_plan_snapshot: Mapping[str, Any], *, window_start: date, window_end: date
+    active_plan_snapshot: Mapping[str, Any], *, window_start: date, window_end: date,
+    include_notes: bool = False,
 ) -> dict[str, Any]:
     sessions: list[dict[str, Any]] = []
     for raw_session in active_plan_snapshot.get("planned_workouts", []):
@@ -1111,7 +1128,8 @@ def _build_current_plan_context(
             session_date, window_start, window_end
         ):
             continue
-        workout = _limited_text(raw_session.get("workout_name"), 500)
+        workout = (str(raw_session.get("workout_name") or "") if include_notes
+                   else _limited_text(raw_session.get("workout_name"), 500))
         if not workout:
             continue
         structure = raw_session.get("structure")
@@ -1147,14 +1165,15 @@ def _build_current_plan_context(
                 "flags": flags,
                 "intensity": intensity,
                 "duration_minutes": (
-                    _rounded(duration_s / 60.0, 1) if duration_s is not None else None
+                    (duration_s / 60.0 if include_notes else _rounded(duration_s / 60.0, 1)) if duration_s is not None else None
                 ),
                 "distance_km": (
-                    _rounded(distance_m / 1000.0, 2)
+                    (distance_m / 1000.0 if include_notes else _rounded(distance_m / 1000.0, 2))
                     if distance_m is not None
                     else None
                 ),
-                "tss": _rounded(raw_session.get("planned_tss"), 1),
+                "tss": (_finite_float(raw_session.get("planned_tss")) if include_notes else _rounded(raw_session.get("planned_tss"), 1)),
+                **({"notes": str(raw_session.get("description") or "")} if include_notes else {}),
             }
         )
     return {"source": "planned_workout", "sessions": sessions}

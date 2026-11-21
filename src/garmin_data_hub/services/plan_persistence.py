@@ -145,6 +145,8 @@ def get_active_plan_sha256(db_path: Path | str) -> str:
 def save_imported_plan(
     db_path: Path | str,
     plan: Any,
+    *,
+    source: str = IMPORTED_PLAN_SOURCE,
 ) -> PlanImportSaveResult:
     """Atomically replace the imported plan window after a stale-plan check.
 
@@ -162,7 +164,9 @@ def save_imported_plan(
     if not path.is_file():
         raise FileNotFoundError(f"Garmin database does not exist: {path}")
 
-    prepared = _prepare_import(plan)
+    if source not in {IMPORTED_PLAN_SOURCE, "python_rules"}:
+        raise InvalidImportedPlanError("Unsupported plan source")
+    prepared = _prepare_import(plan, source=source)
     conn = connect_sqlite(path)
     transaction_started = False
     try:
@@ -258,7 +262,7 @@ def save_imported_plan(
         new_active_sha256 = active_plan_sha256(conn)
         applied_at = _utc_now_iso()
         provenance = {
-            "source": IMPORTED_PLAN_SOURCE,
+            "source": source,
             "contract": prepared["contract"],
             "version": prepared["version"],
             "request_id": prepared["request_id"],
@@ -303,7 +307,7 @@ def save_imported_plan(
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
-                IMPORTED_PLAN_SOURCE,
+                source,
                 prepared["schema_version"],
                 prepared["content_sha256"],
                 prepared["plan_name"],
@@ -337,7 +341,7 @@ def save_imported_plan(
         conn.close()
 
 
-def _prepare_import(plan: Any) -> dict[str, Any]:
+def _prepare_import(plan: Any, *, source: str = IMPORTED_PLAN_SOURCE) -> dict[str, Any]:
     request_id = _required_sha256(getattr(plan, "request_id", None), "request_id")
     expected_hash = _required_sha256(
         getattr(plan, "active_plan_sha256", None), "active_plan_sha256"
@@ -401,7 +405,7 @@ def _prepare_import(plan: Any) -> dict[str, Any]:
         structure_json = _canonical_json(
             {
                 "schema_version": schema_version,
-                "source": IMPORTED_PLAN_SOURCE,
+                "source": source,
                 "request_id": request_id,
                 "response_content_sha256": content_sha256,
                 "workout": {

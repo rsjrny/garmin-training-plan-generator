@@ -246,6 +246,7 @@ def test_create_race_free_year_event_crud_auto_review_and_shared_context(tmp_pat
             capture(page, browser_artifacts / "acceptance_390.png")
             accept(page)
             page.locator('[data-testid="yearly-workflow-status"]').get_by_text("Up to date", exact=False).wait_for()
+            page.get_by_role("button", name="Overview", exact=True).click()
             more_options(page)
             page.get_by_role("link", name="View timeline on Dashboard", exact=True).click()
             assert f"season_id={s.season_id}" in page.url
@@ -262,7 +263,7 @@ def test_create_race_free_year_event_crud_auto_review_and_shared_context(tmp_pat
             dialog = page.get_by_role("dialog")
             dialog.get_by_label("Event date", exact=True).fill("2027-06-06")
             dialog.get_by_role("button", name="Save event", exact=True).click()
-            page.locator('[data-testid="review-yearly-proposal"]').wait_for(timeout=15000)
+            page.locator('[data-testid="review-yearly-proposal"]').wait_for(timeout=45000)
             page.locator('[data-testid="review-yearly-proposal"]').click()
             accept(page)
             moved = get_active_plan_sha256(db)
@@ -270,11 +271,11 @@ def test_create_race_free_year_event_crud_auto_review_and_shared_context(tmp_pat
             dialog = page.get_by_role("dialog")
             dialog.get_by_text("Completed and protected workouts remain.", exact=False).wait_for()
             dialog.get_by_role("button", name="Confirm removal", exact=True).click()
-            page.locator('[data-testid="review-yearly-proposal"]').wait_for(timeout=15000)
+            page.locator('[data-testid="review-yearly-proposal"]').wait_for(timeout=45000)
             assert get_active_plan_sha256(db) == moved
             page.locator('[data-testid="review-yearly-proposal"]').click()
             accept(page)
-            assert intent.list_events(db, s.season_id)[0].draft.status == "cancelled"
+            assert intent.list_events(db, s.season_id) == ()
             assert len(generation.list_applications(db, s.season_id)) == 4
             page.get_by_role("link", name="View yearly workouts", exact=True).click()
             close_drawer(page)

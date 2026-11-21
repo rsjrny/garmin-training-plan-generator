@@ -78,16 +78,32 @@ def test_unknown_measures_estimates_and_rest_are_honest():
     assert b["distance_estimated"] and b["sessions"] == 2
 
 
-def test_events_applied_and_changed_intent_have_separate_identities():
-    event = dict(id="e", name="Race", date="2027-05-16", priority="A", status="planned", distance_m=21097)
-    graph = prepare_yearly_timeline(facts([row("2027-05-16", "EVENT", event=event)],
+@pytest.mark.parametrize("changes", [
+    {"date": "2027-08-21"}, {"date": "2027-09-04"}, {"date": "2028-01-01"},
+    {"name": "Updated race"}, {"priority": "B"}, {"distance_m": 21098},
+])
+def test_changed_event_replaces_calendar_marker(changes):
+    event = dict(id="e", name="Moonlight on the Falls", date="2027-08-28", priority="A", status="planned", distance_m=50000)
+    updated = dict(event, **changes)
+    snapshot = facts([row("2027-08-28", "EVENT", event=event)],
         applied_events=[dict(event, source="Applied schedule")],
-        intent_events=[dict(event, date="2027-06-01")]), 2027)
-    assert [e["source"] for e in graph["events"]] == ["Applied schedule", "Event intent · not applied"]
-    assert len({e["key"] for e in graph["events"]}) == 2
-    assert graph["blocks"][1]["events"][0]["date"] == "2027-05-16"
+        intent_events=[updated])
+    graph = prepare_yearly_timeline(snapshot, int(updated["date"][:4]))
+    assert len(graph["events"]) == 1
+    marker = graph["events"][0]
+    assert marker["source"] == "Event intent · not applied"
+    assert all(marker[k] == updated[k] for k in updated)
+    original_year = prepare_yearly_timeline(snapshot, 2027)
+    assert original_year["blocks"][1]["events"][0]["date"] == "2027-08-28"
+    if updated["date"].startswith("2028"):
+        assert original_year["events"] == []
+
+
+def test_unchanged_event_keeps_single_applied_marker():
+    event = dict(id="e", name="Race", date="2027-05-16", priority="A", status="planned", distance_m=21097)
     same = prepare_yearly_timeline(facts([], applied_events=[dict(event, source="Applied schedule")], intent_events=[event]), 2027)
     assert len(same["events"]) == 1
+    assert same["events"][0]["source"] == "Applied schedule"
 
 
 def test_no_plan_intent_archived_and_selection_are_explicit():
@@ -119,7 +135,28 @@ def test_read_only_verified_full_year_and_priority_windows(tmp_path, monkeypatch
     intent.save_event(db, s.season_id, replace(event.draft, event_date="2027-06-06"), event_id=event.event_id, expected_version=s.input_version)
     assert yearly_plan_signature(db) != old
     changed = prepare_yearly_timeline(yearly_plan_snapshot(db), 2027)
-    assert len(changed["events"]) == 4
+    assert len(changed["events"]) == 3
+    assert [e["date"] for e in changed["events"] if e["id"] == event.event_id] == ["2027-06-06"]
+
+
+@pytest.mark.parametrize("priority", ["A", "B", "C"])
+def test_event_date_edit_has_one_marker_before_and_after_apply(tmp_path, monkeypatch, priority):
+    db, season = active(tmp_path, monkeypatch, [intent.EventDraft("Race", "2027-05-16", priority=priority)])
+    before = yearly_plan_snapshot(db)["selections"][0]["workouts"]
+    event = intent.list_events(db, season.season_id)[0]
+    intent.save_event(db, season.season_id, replace(event.draft, event_date="2027-06-06"),
+                      event_id=event.event_id, expected_version=season.input_version)
+    after = yearly_plan_snapshot(db)
+    assert after["selections"][0]["workouts"] == before
+    markers = prepare_yearly_timeline(after, 2027)["events"]
+    assert [(e["id"], e["date"]) for e in markers] == [(event.event_id, "2027-06-06")]
+    assert markers[0]["source"] == "Event intent · not applied"
+    preview = generation.preview_season(db, season.season_id, SETTINGS)
+    assert preview.can_apply, preview.schedule.errors
+    generation.apply_season_preview(db, preview, approved_by="test", acknowledge_warnings=True)
+    markers = prepare_yearly_timeline(yearly_plan_snapshot(db), 2027)["events"]
+    assert [(e["id"], e["date"]) for e in markers] == [(event.event_id, "2027-06-06")]
+    assert markers[0]["source"] == ("Applied calendar marker" if priority == "C" else "Applied schedule")
 
 
 def test_regeneration_keeps_original_phases_and_associations(tmp_path, monkeypatch):
@@ -202,12 +239,50 @@ def test_hashed_phase_corruption_is_rejected(tmp_path, monkeypatch):
         yearly_plan_snapshot(db)
 
 
-def test_cancelled_intent_retains_applied_event_and_context():
+@pytest.mark.parametrize("status", ["cancelled", "skipped"])
+def test_inactive_intent_hides_marker_and_retains_applied_context(status):
     event = dict(id="e", name="Race", date="2027-05-16", priority="A", status="planned", distance_m=21097)
     graph = prepare_yearly_timeline(facts([row("2027-05-16", "EVENT", event=event)],
         applied_events=[dict(event, source="Applied schedule")],
-        intent_events=[dict(event, status="cancelled")]), 2027)
-    assert len(graph["events"]) == 1 and graph["events"][0]["intent_status"] == "cancelled"
+        intent_events=[dict(event, status=status)]), 2027)
+    assert graph["events"] == []
+    assert graph["blocks"][1]["events"][0]["id"] == "e"
+    assert graph["blocks"][1]["phase"] == "EVENT"
+
+
+@pytest.mark.parametrize("priority", ["A", "B", "C"])
+@pytest.mark.parametrize("action", ["cancel", "remove"])
+def test_inactive_event_disappears_before_apply_and_keeps_revision_history(tmp_path, monkeypatch, priority, action):
+    from garmin_data_hub.plan_methodology.revision_repository import load_revision
+
+    db, season = active(tmp_path, monkeypatch, [intent.EventDraft("Race", "2027-05-16", priority=priority)])
+    original = load_revision(db, season.current_revision_id)
+    before = yearly_plan_snapshot(db)
+    event = intent.list_events(db, season.season_id)[0]
+    if action == "remove":
+        intent.remove_event(db, season.season_id, event.event_id, expected_version=season.input_version)
+        assert intent.list_events(db, season.season_id) == ()
+    else:
+        intent.save_event(db, season.season_id, replace(event.draft, status="cancelled"),
+                          event_id=event.event_id, expected_version=season.input_version)
+    after = yearly_plan_snapshot(db)
+    assert after["signature"] != before["signature"]
+    assert after["selections"][0]["workouts"] == before["selections"][0]["workouts"]
+    assert prepare_yearly_timeline(after, 2027)["events"] == []
+    preview = generation.preview_season(db, season.season_id, SETTINGS)
+    assert preview.can_apply, preview.schedule.errors
+    if action == "remove":
+        assert preview.schedule.candidate.change_summary["event_delta"]["removed"][0]["event_id"] == event.event_id
+    generation.apply_season_preview(db, preview, approved_by="test", acknowledge_warnings=True)
+    assert prepare_yearly_timeline(yearly_plan_snapshot(db), 2027)["events"] == []
+    assert load_revision(db, original.candidate.revision_id).content_hash == original.content_hash
+
+
+def test_linked_standalone_event_without_season_intent_still_has_marker():
+    event = dict(id="standalone", name="Race", date="2027-05-16", priority="?", distance_m=21097,
+                 source="Applied schedule")
+    graph = prepare_yearly_timeline(facts(applied_events=[event]), 2027)
+    assert len(graph["events"]) == 1
 
 
 def test_weekly_cutback_uses_stored_indicator():

@@ -281,7 +281,7 @@ than introducing a second calculation in a page or export.
 
 There are related persistence paths with different histories:
 
-- The workspace/import path validates an AI proposal and saves an approved date
+- The workspace/import path validates a Python rules proposal and saves an approved date
   window with recovery/import history through services/plan_persistence.py.
 - The canonical methodology path stores immutable approved revisions and their
   workouts/segments through plan_methodology/revision_repository.py.
@@ -290,7 +290,7 @@ There are related persistence paths with different histories:
 
 Do not treat those paths as interchangeable or update revision tables directly.
 
-The deterministic baseline and AI proposals use local training-policy checks.
+The deterministic baseline and adaptive proposals use local training-policy checks.
 Generation is separate from approval. A proposal must pass validation and the
 user's review before persistence. Preserve stale-state checks, bounded replacement
 windows, recovery state, and transaction rollback.
@@ -321,8 +321,10 @@ sanitized output. Passwords are not placed on command lines or saved to SQLite.
 The logging boundary prevents normal upstream debug.log creation. Retain these
 protections when changing subprocess behavior.
 
-Codex generation uses the user's separately authenticated CLI and a minimized
-coaching packet. The integration does not use a direct OpenAI SDK/API-key path.
+Plan generation uses services/python_plan_generator.py with a local coaching
+packet and no model or external process. ui_nicegui/workspace.py validates the
+result and saves it through the existing atomic writer with source python_rules.
+Ask Coach remains a separate optional read-only Codex chat.
 Keep Garmin credentials, raw Garmin JSON, routes, and device identifiers out of
 that packet. Local proposal validation remains authoritative.
 

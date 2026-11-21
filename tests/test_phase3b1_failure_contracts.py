@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sqlite3
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -20,10 +21,6 @@ from garmin_data_hub.db.migrate import apply_schema
 from garmin_data_hub.db.sqlite import connect_sqlite
 from garmin_data_hub.paths import schema_sql_path
 from garmin_data_hub.services import athlete_metrics_service
-from garmin_data_hub.services.codex_prerequisites import (
-    CodexPrerequisiteStatus,
-    ToolStatus,
-)
 from garmin_data_hub.ui_nicegui import app as nicegui_app
 from garmin_data_hub.ui_nicegui import data as nicegui_data
 from garmin_data_hub.ui_nicegui import pages, workspace
@@ -170,7 +167,7 @@ def _run_page_action(
             root=lambda: nicegui_app.create_ui(db_path, sandboxed=True)
         ) as user:
             await user.open("/")
-            await user.open(path)
+            await user.open("/plan?workflow=single" if path == "/plan" else path)
             if before_click_seconds:
                 await asyncio.sleep(before_click_seconds)
             notifications = NotificationRecorder()
@@ -506,27 +503,17 @@ def test_workspace_prompt_failure_propagates_and_keeps_old_prompt(tmp_path):
     )
 
 
-def test_workspace_prompt_ui_reports_one_safe_error_and_no_success(tmp_path):
+def test_python_workspace_has_no_prompt_controls(tmp_path):
+    from ui_test_support import run_ui
     db_path = _database(tmp_path)
-    key = workspace.PROMPT_SETTING_KEY
-    _execute(
-        db_path,
-        f"""
-        CREATE TRIGGER reject_prompt_setting_ui
-        BEFORE INSERT ON app_settings
-        WHEN NEW.key = '{key}'
-        BEGIN
-            SELECT RAISE(ABORT, 'secret prompt SQL failure');
-        END
-        """,
-    )
 
-    def assertions(_user, notifications):
-        _assert_one_safe_failure(
-            notifications, forbidden=("secret prompt SQL failure", str(db_path))
-        )
-
-    _run_page_action(db_path, "/coach", "Save prompt", assertions)
+    async def scenario(user):
+        await user.open("/coach")
+        await user.should_see("Python training updates")
+        await user.should_not_see("Save prompt")
+        await user.should_not_see("Generation prompt")
+        await user.should_not_see("Sign in to Codex")
+    run_ui(db_path, scenario)
 
 
 def test_workspace_preferences_failure_is_atomic_and_propagates(tmp_path):
@@ -570,6 +557,7 @@ def test_generation_does_not_start_after_workspace_preference_failure(
     monkeypatch, tmp_path
 ):
     db_path = _database(tmp_path)
+    _seed_settings(db_path, {"plan_event_date": (date.today() + timedelta(days=30)).isoformat()})
     rejected_key = workspace.PREFERENCE_TO_SETTING["strength_experience"]
     _execute(
         db_path,
@@ -582,14 +570,7 @@ def test_generation_does_not_start_after_workspace_preference_failure(
         END
         """,
     )
-    ready = CodexPrerequisiteStatus(
-        node=ToolStatus("node", "node", "v22"),
-        npm=ToolStatus("npm", "npm", "10"),
-        codex=ToolStatus("codex", "codex", "1"),
-        auth_state="signed_in",
-    )
     starts: list[dict[str, Any]] = []
-    monkeypatch.setattr(nicegui_app, "detect_codex_prerequisites", lambda: ready)
     monkeypatch.setattr(
         nicegui_app.GenerationJob,
         "start",
@@ -608,7 +589,7 @@ def test_generation_does_not_start_after_workspace_preference_failure(
     _run_page_action(
         db_path,
         "/coach",
-        "Generate proposal",
+        "Analyze runs & generate proposal",
         assertions,
         before_click_seconds=0.2,
         settle_seconds=0.3,
