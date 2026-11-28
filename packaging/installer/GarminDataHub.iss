@@ -52,6 +52,13 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
+[InstallDelete]
+; Upgrades overlay files and otherwise leave old versioned metadata behind.
+; The flat CLI and the GUI's _internal runtime each need a single current copy.
+; Remove only this dependency's metadata; [Files] restores the bundled version.
+Type: filesandordirs; Name: "{app}\garmin_givemydata-*.dist-info"
+Type: filesandordirs; Name: "{app}\_internal\garmin_givemydata-*.dist-info"
+
 [Files]
 ; NOTE: "{#SourcePath}" is a variable that will be passed in from the command line
 Source: "{#SourcePath}\GarminDataHub\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs

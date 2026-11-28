@@ -1,6 +1,6 @@
 [project]
 name = "garmin-data-hub"
-version = "1.0.1"
+version = "2.2.4"
 description = "Garmin FIT/CSV ingestion + analytics + Python training planning (SQLite + NiceGUI)"
 requires-python = ">=3.10"
 dependencies = [

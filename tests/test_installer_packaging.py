@@ -7,12 +7,121 @@ import json
 import re
 import shutil
 import subprocess
+from importlib.metadata import distributions
 from pathlib import Path
 
 import pytest
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_upgrade_replaces_givemydata_metadata_in_both_runtime_layouts(tmp_path):
+    installer = (
+        PROJECT_ROOT / "packaging" / "installer" / "GarminDataHub.iss"
+    ).read_text(encoding="utf-8")
+    section = re.search(
+        r"^\[InstallDelete\]\s*(.*?)(?=^\[|\Z)",
+        installer,
+        flags=re.DOTALL | re.MULTILINE,
+    )
+    assert section, "Upgrades must remove obsolete versioned runtime metadata"
+    entries = [
+        line.strip() for line in section.group(1).splitlines()
+        if line.strip() and not line.lstrip().startswith(";")
+    ]
+    assert set(entries) == {
+        'Type: filesandordirs; Name: "{app}\\garmin_givemydata-*.dist-info"',
+        'Type: filesandordirs; Name: "{app}\\_internal\\garmin_givemydata-*.dist-info"',
+    }, "Cleanup must stay scoped to dependency metadata in the two runtime roots"
+
+    # Reproduce an overlay upgrade: both versions survive unless InstallDelete
+    # removes the old metadata before Files installs the current distribution.
+    roots = [tmp_path, tmp_path / "_internal"]
+    sentinels = [
+        tmp_path / "garmin.db",
+        tmp_path / "profiles" / "settings.json",
+        tmp_path / "other_package-1.0.dist-info" / "METADATA",
+    ]
+    for path in sentinels:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"preserve existing content")
+
+    def install_metadata(root, version):
+        metadata = root / f"garmin_givemydata-{version}.dist-info" / "METADATA"
+        metadata.parent.mkdir(parents=True, exist_ok=True)
+        metadata.write_text(
+            f"Name: garmin-givemydata\nVersion: {version}\n", encoding="utf-8"
+        )
+
+    def runtime_versions(root):
+        return {
+            item.version for item in distributions(path=[str(root)])
+            if item.metadata.get("Name") == "garmin-givemydata"
+        }
+
+    for root in roots:
+        install_metadata(root, "0.1.12")
+        install_metadata(root, "0.1.13")
+        assert runtime_versions(root) == {"0.1.12", "0.1.13"}
+    for _ in range(2):  # A repeated install must also restore the current copy.
+        for entry in entries:
+            pattern = re.search(r'Name: "\{app\}\\([^"\r\n]+)"', entry).group(1)
+            for directory in tmp_path.glob(pattern.replace("\\", "/")):
+                shutil.rmtree(directory)
+        for root in roots:
+            install_metadata(root, "0.1.13")
+            assert runtime_versions(root) == {"0.1.13"}
+        assert all(path.read_bytes() == b"preserve existing content" for path in sentinels)
+
+
+def test_build_cleanup_preserves_unrelated_output(tmp_path):
+    shell = shutil.which("pwsh") or shutil.which("powershell")
+    if shell is None:
+        pytest.skip("Build cleanup validation requires PowerShell")
+    source = (PROJECT_ROOT / "packaging" / "build.ps1").read_text(encoding="utf-8")
+    paths = source.split("# Build and release paths", 1)[1].split(
+        "$PyProjectPath =", 1
+    )[0]
+    cleanup = source.split("# Clean only this pipeline's staging directories.", 1)[1].split("\n", 1)[1].split(
+        "$GuiVersionFile =", 1
+    )[0]
+    build = tmp_path / "build"
+    for name in ("nicegui_app", "cli_tool", "source_stage", "metrics-refresh-fix"):
+        directory = build / name
+        directory.mkdir(parents=True)
+        (directory / "stale.txt").write_text("old output", encoding="utf-8")
+    release = tmp_path / "release" / "1.2.3"
+    release.mkdir(parents=True)
+    (release / "stale.txt").write_text("old release", encoding="utf-8")
+    other_release = tmp_path / "release" / "1.2.2"
+    other_release.mkdir()
+    (other_release / "keep.txt").write_text("previous release", encoding="utf-8")
+    root = str(tmp_path.resolve()).replace("'", "''")
+    script = tmp_path / "cleanup-validation.ps1"
+    script.write_text(
+        "$ErrorActionPreference = 'Stop'\n"
+        f"$ProjectRoot = '{root}'\n$Version = '1.2.3'\n"
+        + paths + "\n" + cleanup,
+        encoding="utf-8",
+    )
+    # Run twice to exercise cleanup with a missing source staging directory.
+    for _ in range(2):
+        completed = subprocess.run(
+            [shell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+            capture_output=True, text=True, timeout=30,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        assert completed.returncode == 0, completed.stderr
+        assert (build / "nicegui_app").is_dir()
+        assert (build / "cli_tool").is_dir()
+        assert not (build / "nicegui_app" / "stale.txt").exists()
+        assert not (build / "cli_tool" / "stale.txt").exists()
+        assert not (build / "source_stage").exists()
+        assert (build / "metrics-refresh-fix" / "stale.txt").read_text() == "old output"
+        assert release.is_dir()
+        assert not (release / "stale.txt").exists()
+        assert (other_release / "keep.txt").read_text() == "previous release"
 
 
 def test_postinstall_app_launch_uses_original_windows_user():

@@ -35,6 +35,7 @@ $ReleaseRoot = Join-Path $ProjectRoot "release"
 $ReleaseDir = Join-Path $ReleaseRoot $Version
 $GuiBuildDir = Join-Path $BuildDir "nicegui_app"
 $CliBuildDir = Join-Path $BuildDir "cli_tool"
+$SourceStageRoot = Join-Path $BuildDir "source_stage"
 $GuiDistDir = Join-Path $GuiBuildDir "dist"
 $CliDistDir = Join-Path $CliBuildDir "dist"
 $PyProjectPath = Join-Path $ProjectRoot "pyproject.toml"
@@ -364,14 +365,17 @@ Update-PackageVersion -FilePath $PackageInitPath -NewVersion $Version
 Ensure-GivemydataFromPypi -PythonExe $VenvPython -PackageSpec $GivemydataPypiSpec -TryAutoUpdate:(-not $SkipGivemydataUpdate)
 Assert-PackagingEnvironment -PythonExe $VenvPython
 
-# Clean and create directories
-if (Test-Path $BuildDir) {
-    Write-Host "Cleaning build directory..." -ForegroundColor Yellow
-    Remove-Item $BuildDir -Recurse -Force
+# Clean only this pipeline's staging directories. Other build subdirectories
+# can contain test output owned by a different Windows account.
+foreach ($stagingDir in @($GuiBuildDir, $CliBuildDir, $SourceStageRoot)) {
+    if (Test-Path -LiteralPath $stagingDir) {
+        Write-Host "Cleaning packaging directory: $stagingDir" -ForegroundColor Yellow
+        Remove-Item -LiteralPath $stagingDir -Recurse -Force
+    }
 }
-if (Test-Path $ReleaseDir) {
+if (Test-Path -LiteralPath $ReleaseDir) {
     Write-Host "Cleaning previous release directory..." -ForegroundColor Yellow
-    Remove-Item $ReleaseDir -Recurse -Force
+    Remove-Item -LiteralPath $ReleaseDir -Recurse -Force
 }
 New-Item -ItemType Directory -Path $ReleaseDir -Force | Out-Null
 New-Item -ItemType Directory -Path $GuiBuildDir -Force | Out-Null
@@ -554,7 +558,6 @@ if ($LASTEXITCODE -ne 0) {
     throw "Could not download the garmin-givemydata source distribution."
 }
 
-$SourceStageRoot = Join-Path $BuildDir "source_stage"
 $SourceSnapshotRoot = Join-Path $SourceStageRoot "GarminDataHub-$Version"
 New-Item -ItemType Directory -Path $SourceSnapshotRoot -Force | Out-Null
 $sourceFiles = & git -C $ProjectRoot ls-files --cached --others --exclude-standard
