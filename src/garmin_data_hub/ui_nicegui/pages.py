@@ -2516,6 +2516,7 @@ def register_core_pages(db_path: Path, *, sandboxed: bool) -> None:
 
     @ui.page("/compliance")
     async def compliance_page(season_id: str = "", start: str = "", end: str = "") -> None:
+        await ui.context.client.connected()
         render_shell("Compliance", db_path, sandboxed=sandboxed)
         with ui.column().classes("gdh-page"):
             page_heading("Plan Compliance", "Review activity matches, moved sessions, completion and recorded weekly training.")
